@@ -1,0 +1,15 @@
+# Binary
+typed.exe
+*.exe
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# OS
+Thumbs.db
+Desktop.ini
+
+# Environment
+.env
