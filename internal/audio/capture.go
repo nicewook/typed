@@ -3,7 +3,7 @@ package audio
 import (
 	"context"
 	"fmt"
-	"io"
+	"sync/atomic"
 
 	"github.com/gen2brain/malgo"
 )
@@ -15,7 +15,8 @@ const (
 
 // Capture manages microphone audio capture via malgo (MiniAudio).
 type Capture struct {
-	ctx *malgo.AllocatedContext
+	ctx           *malgo.AllocatedContext
+	droppedFrames atomic.Int64
 }
 
 // NewCapture initializes a malgo context.
@@ -27,21 +28,46 @@ func NewCapture() (*Capture, error) {
 	return &Capture{ctx: mctx}, nil
 }
 
-// StreamTo captures audio from the default microphone and writes PCM data
-// directly to the provided io.Writer. It blocks until ctx is cancelled.
-func (c *Capture) StreamTo(ctx context.Context, w io.Writer) error {
-	deviceConfig := malgo.DefaultDeviceConfig(malgo.Duplex)
+// DroppedFrames returns the number of audio frames dropped due to channel backpressure.
+func (c *Capture) DroppedFrames() int64 {
+	return c.droppedFrames.Load()
+}
+
+// trySend attempts a non-blocking send of a copy of data to ch.
+// Returns false if the data is empty or the channel is full.
+// Increments counter when the channel is full.
+func trySend(ch chan<- []byte, data []byte, counter *atomic.Int64) bool {
+	if len(data) == 0 {
+		return false
+	}
+
+	// Copy data to avoid mutation by caller
+	copied := make([]byte, len(data))
+	copy(copied, data)
+
+	select {
+	case ch <- copied:
+		return true
+	default:
+		counter.Add(1)
+		return false
+	}
+}
+
+// StreamTo captures audio from the default microphone and sends PCM data
+// as copied byte slices to audioCh. It blocks until ctx is cancelled.
+// After ctx.Done, it calls device.Stop() then device.Uninit() before returning,
+// ensuring no further sends to audioCh occur after return.
+func (c *Capture) StreamTo(ctx context.Context, audioCh chan<- []byte) error {
+	deviceConfig := malgo.DefaultDeviceConfig(malgo.Capture)
 	deviceConfig.Capture.Format = malgo.FormatS16
 	deviceConfig.Capture.Channels = channels
 	deviceConfig.SampleRate = sampleRate
-	deviceConfig.Playback.Format = malgo.FormatS16
-	deviceConfig.Playback.Channels = channels
-	deviceConfig.PeriodSizeInFrames = 160 // 10ms at 16kHz
+	deviceConfig.PeriodSizeInMilliseconds = 20
+	deviceConfig.Periods = 3
 
 	onRecvFrames := func(_, pSample []byte, framecount uint32) {
-		if len(pSample) > 0 {
-			w.Write(pSample)
-		}
+		trySend(audioCh, pSample, &c.droppedFrames)
 	}
 
 	deviceCallbacks := malgo.DeviceCallbacks{
@@ -52,17 +78,24 @@ func (c *Capture) StreamTo(ctx context.Context, w io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("malgo device init: %w", err)
 	}
-	defer device.Uninit()
 
 	if err := device.Start(); err != nil {
+		device.Uninit()
 		return fmt.Errorf("malgo device start: %w", err)
 	}
-	defer device.Stop()
+
+	// Validate sample rate after device start
+	if actualRate := device.SampleRate(); actualRate != sampleRate {
+		fmt.Printf("[warning] expected sample rate %d, got %d\n", sampleRate, actualRate)
+	}
 
 	fmt.Println("[mic] Capturing audio... (Ctrl+C to stop)")
 
 	<-ctx.Done()
-	return nil
+
+	device.Stop()
+	device.Uninit()
+	return ctx.Err()
 }
 
 // Close frees the malgo context.

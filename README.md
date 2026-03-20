@@ -18,7 +18,7 @@ winget install BrechtSanders.WinLibs.POSIX.UCRT
 ```
 
 ## API 키 설정
-
+ㅇ
 ### 1. Deepgram API 키 발급
 
 1. https://console.deepgram.com/ 에서 회원가입

@@ -2,29 +2,50 @@ package deepgram
 
 import (
 	"fmt"
+	"io"
 	"strings"
 
-	api "github.com/deepgram/deepgram-go-sdk/v3/pkg/api/listen/v1/websocket/interfaces"
-
-	"github.com/nicewook/typed/internal/display"
+	msginterfaces "github.com/deepgram/deepgram-go-sdk/v3/pkg/api/listen/v1/websocket/interfaces"
 )
 
+// TranscriptRenderer defines how interim and final transcription results are displayed.
+type TranscriptRenderer interface {
+	RenderInterim(text string)
+	RenderFinal(text string)
+}
+
+// BaseHandler provides no-op implementations for Deepgram callback methods
+// that Handler does not need to override.
+type BaseHandler struct{}
+
+func (b BaseHandler) Open(_ *msginterfaces.OpenResponse) error               { return nil }
+func (b BaseHandler) Metadata(_ *msginterfaces.MetadataResponse) error       { return nil }
+func (b BaseHandler) SpeechStarted(_ *msginterfaces.SpeechStartedResponse) error { return nil }
+func (b BaseHandler) UtteranceEnd(_ *msginterfaces.UtteranceEndResponse) error   { return nil }
+func (b BaseHandler) UnhandledEvent(_ []byte) error                          { return nil }
+
 // Handler implements the Deepgram LiveMessageCallback interface.
+// It routes transcription results to a TranscriptRenderer and logs
+// errors/close events to an injected io.Writer.
 type Handler struct {
-	renderer *display.ConsoleRenderer
+	BaseHandler
+	renderer  TranscriptRenderer
+	errWriter io.Writer
+	done      chan struct{}
 }
 
 // NewHandler creates a Handler that routes transcription results to the renderer.
-func NewHandler(renderer *display.ConsoleRenderer) *Handler {
-	return &Handler{renderer: renderer}
+// Errors and close events are written to errWriter.
+func NewHandler(renderer TranscriptRenderer, errWriter io.Writer) *Handler {
+	return &Handler{
+		renderer:  renderer,
+		errWriter: errWriter,
+		done:      make(chan struct{}),
+	}
 }
 
-func (h *Handler) Open(_ *api.OpenResponse) error {
-	fmt.Println("[connected] Deepgram WebSocket opened")
-	return nil
-}
-
-func (h *Handler) Message(mr *api.MessageResponse) error {
+// Message handles a transcription result from Deepgram.
+func (h *Handler) Message(mr *msginterfaces.MessageResponse) error {
 	if len(mr.Channel.Alternatives) == 0 {
 		return nil
 	}
@@ -41,18 +62,21 @@ func (h *Handler) Message(mr *api.MessageResponse) error {
 	return nil
 }
 
-func (h *Handler) Metadata(_ *api.MetadataResponse) error          { return nil }
-func (h *Handler) SpeechStarted(_ *api.SpeechStartedResponse) error { return nil }
-func (h *Handler) UtteranceEnd(_ *api.UtteranceEndResponse) error   { return nil }
-
-func (h *Handler) Close(_ *api.CloseResponse) error {
-	fmt.Println("\n[disconnected] Deepgram WebSocket closed")
+// Error handles an error event from Deepgram.
+func (h *Handler) Error(er *msginterfaces.ErrorResponse) error {
+	fmt.Fprintf(h.errWriter, "[error] Deepgram: %s\n", er.ErrMsg)
 	return nil
 }
 
-func (h *Handler) Error(er *api.ErrorResponse) error {
-	fmt.Printf("\n[error] Deepgram: %s\n", er.ErrMsg)
+// Close handles a close event from Deepgram and signals the done channel.
+func (h *Handler) Close(_ *msginterfaces.CloseResponse) error {
+	fmt.Fprintf(h.errWriter, "[disconnected] Deepgram WebSocket closed\n")
+	close(h.done)
 	return nil
 }
 
-func (h *Handler) UnhandledEvent(byData []byte) error { return nil }
+// Done returns a read-only channel that is closed when the Deepgram
+// WebSocket connection is closed. Used for shutdown coordination.
+func (h *Handler) Done() <-chan struct{} {
+	return h.done
+}

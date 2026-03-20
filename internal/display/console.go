@@ -2,20 +2,24 @@ package display
 
 import (
 	"fmt"
-	"os"
+	"io"
 	"strings"
 	"sync"
+
+	"github.com/mattn/go-runewidth"
 )
 
 // ConsoleRenderer handles formatted console output for transcription results.
+// It uses CJK-aware terminal width calculation for proper overwrite padding.
 type ConsoleRenderer struct {
-	mu          sync.Mutex
-	lastInterim int // length of last interim line (for clearing)
+	w         io.Writer
+	mu        sync.Mutex
+	lastWidth int // terminal display width of last interim line
 }
 
-// NewConsoleRenderer creates a new ConsoleRenderer.
-func NewConsoleRenderer() *ConsoleRenderer {
-	return &ConsoleRenderer{}
+// NewConsoleRenderer creates a new ConsoleRenderer that writes to w.
+func NewConsoleRenderer(w io.Writer) *ConsoleRenderer {
+	return &ConsoleRenderer{w: w}
 }
 
 // RenderInterim overwrites the current line with an interim (partial) result.
@@ -23,13 +27,14 @@ func (r *ConsoleRenderer) RenderInterim(text string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	// Clear previous interim text
-	if r.lastInterim > 0 {
-		fmt.Fprintf(os.Stdout, "\r%s\r", strings.Repeat(" ", r.lastInterim))
+	currentWidth := runewidth.StringWidth(text)
+	padding := 0
+	if r.lastWidth > currentWidth {
+		padding = r.lastWidth - currentWidth
 	}
 
-	fmt.Fprintf(os.Stdout, "\r%s", text)
-	r.lastInterim = len(text)
+	fmt.Fprintf(r.w, "\r%s%s", text, strings.Repeat(" ", padding))
+	r.lastWidth = currentWidth
 }
 
 // RenderFinal prints a finalized transcription line and moves to the next line.
@@ -37,11 +42,12 @@ func (r *ConsoleRenderer) RenderFinal(text string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	// Clear interim text, then print final with newline
-	if r.lastInterim > 0 {
-		fmt.Fprintf(os.Stdout, "\r%s\r", strings.Repeat(" ", r.lastInterim))
+	currentWidth := runewidth.StringWidth(text)
+	padding := 0
+	if r.lastWidth > currentWidth {
+		padding = r.lastWidth - currentWidth
 	}
 
-	fmt.Fprintf(os.Stdout, "%s\n", text)
-	r.lastInterim = 0
+	fmt.Fprintf(r.w, "\r%s%s\n", text, strings.Repeat(" ", padding))
+	r.lastWidth = 0
 }
