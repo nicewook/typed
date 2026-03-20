@@ -3,136 +3,151 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
-	"io"
+	"log"
 	"os"
-	"os/signal"
-	"syscall"
-	"time"
+	"path/filepath"
 
-	"golang.org/x/sync/errgroup"
-
-	"github.com/nicewook/typed/internal/audio"
 	"github.com/nicewook/typed/internal/deepgram"
 	"github.com/nicewook/typed/internal/display"
+	"github.com/nicewook/typed/internal/hotkey"
+	"github.com/nicewook/typed/internal/input"
+	"github.com/nicewook/typed/internal/session"
+	"github.com/nicewook/typed/internal/tray"
+	"github.com/nicewook/typed/internal/typist"
 )
 
 var errMissingAPIKey = errors.New("DEEPGRAM_API_KEY environment variable is not set")
 
-func main() {
-	if err := run(); err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		os.Exit(1)
-	}
+// multiRenderer fans out transcription to two renderers (e.g., Typist + Console in debug mode).
+type multiRenderer struct {
+	primary   deepgram.TranscriptRenderer
+	secondary deepgram.TranscriptRenderer
 }
 
-func run() error {
-	// 1. API key validation
+func (m *multiRenderer) RenderInterim(text string) {
+	m.primary.RenderInterim(text)
+	m.secondary.RenderInterim(text)
+}
+
+func (m *multiRenderer) RenderFinal(text string) {
+	m.primary.RenderFinal(text)
+	m.secondary.RenderFinal(text)
+}
+
+func validateAPIKey() error {
 	if os.Getenv("DEEPGRAM_API_KEY") == "" {
 		return errMissingAPIKey
 	}
-
-	// 2. Signal context for graceful shutdown
-	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
-	// 3. Display renderer
-	renderer := display.NewConsoleRenderer(os.Stdout)
-
-	// 4. Deepgram handler
-	handler := deepgram.NewHandler(renderer, os.Stderr)
-
-	// 5. Deepgram client
-	dgClient, err := deepgram.NewClient(context.Background(), handler)
-	if err != nil {
-		return fmt.Errorf("deepgram client: %w", err)
-	}
-	defer dgClient.Finish()
-
-	// 6. Connect
-	if !dgClient.Connect() {
-		return fmt.Errorf("failed to connect to Deepgram")
-	}
-
-	// 7. Audio channel
-	audioCh := make(chan []byte, 64)
-
-	// 8. Microphone capture
-	mic, err := audio.NewCapture()
-	if err != nil {
-		return fmt.Errorf("audio capture: %w", err)
-	}
-	defer mic.Close()
-
-	// 9. Startup message
-	fmt.Fprintln(os.Stdout, "=== typed — 실시간 음성인식 ===")
-	fmt.Fprintln(os.Stdout, "마이크가 연결되었습니다. 말씀하세요. (Ctrl+C: 종료)")
-
-	// 10. errgroup goroutine management
-	g, egCtx := errgroup.WithContext(sigCtx)
-
-	g.Go(func() error {
-		defer close(audioCh)
-		return mic.StreamTo(egCtx, audioCh)
-	})
-
-	g.Go(func() error {
-		return drainToWriter(egCtx, audioCh, dgClient)
-	})
-
-	// 11. Wait for both goroutines to finish
-	if err := g.Wait(); err != nil && !errors.Is(err, context.Canceled) {
-		fmt.Fprintf(os.Stderr, "[error] %v\n", err)
-	}
-
-	// 12. Log dropped frames if any
-	if dropped := mic.DroppedFrames(); dropped > 0 {
-		fmt.Fprintf(os.Stderr, "[warning] dropped %d audio frames due to backpressure\n", dropped)
-	}
-
-	// 13. Finalize with timeout
-	finalizeWithTimeout(dgClient, handler.Done(), 2*time.Second)
-
 	return nil
 }
 
-// drainToWriter reads audio chunks from audioCh and writes them to w.
-// It returns nil when the channel is closed, or ctx.Err() when the context is cancelled.
-func drainToWriter(ctx context.Context, audioCh <-chan []byte, w io.Writer) error {
-	for {
-		select {
-		case chunk, ok := <-audioCh:
-			if !ok {
-				return nil
-			}
-			if _, err := w.Write(chunk); err != nil {
-				return fmt.Errorf("websocket write: %w", err)
-			}
-		case <-ctx.Done():
-			return ctx.Err()
+func setupLogging() (*os.File, error) {
+	logDir := filepath.Join(os.Getenv("APPDATA"), "typed")
+	if err := os.MkdirAll(logDir, 0755); err != nil {
+		return nil, err
+	}
+	logFile, err := os.OpenFile(
+		filepath.Join(logDir, "typed.log"),
+		os.O_CREATE|os.O_WRONLY|os.O_APPEND,
+		0644,
+	)
+	if err != nil {
+		return nil, err
+	}
+	log.SetOutput(logFile)
+	return logFile, nil
+}
+
+func main() {
+	debug := flag.Bool("debug", false, "enable debug mode (console output)")
+	flag.Parse()
+
+	// Logging
+	if !*debug {
+		logFile, err := setupLogging()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "failed to setup logging: %v\n", err)
+			os.Exit(1)
 		}
+		defer logFile.Close()
 	}
-}
 
-// finalizer is an interface for types that support Finalize.
-type finalizer interface {
-	Finalize() error
-}
-
-// finalizeWithTimeout calls f.Finalize() and waits for done to close,
-// with a timeout safety net. If the finalize+done sequence doesn't complete
-// within the timeout, it logs a warning and proceeds.
-func finalizeWithTimeout(f finalizer, done <-chan struct{}, timeout time.Duration) {
-	ch := make(chan struct{})
-	go func() {
-		f.Finalize()
-		<-done
-		close(ch)
-	}()
-	select {
-	case <-ch:
-		// Normal completion
-	case <-time.After(timeout):
-		fmt.Fprintln(os.Stderr, "[warning] finalize timeout, proceeding with shutdown")
+	// API key validation
+	if err := validateAPIKey(); err != nil {
+		log.Printf("error: %v", err)
+		if *debug {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		}
+		os.Exit(1)
 	}
+
+	// Renderer: Typist for cursor-position typing, optionally with ConsoleRenderer in debug mode
+	var renderer deepgram.TranscriptRenderer
+	typ := typist.New(input.TypeText, input.SendBackspaces)
+	if *debug {
+		console := display.NewConsoleRenderer(os.Stdout)
+		renderer = &multiRenderer{primary: typ, secondary: console}
+	} else {
+		renderer = typ
+	}
+
+	// Session Manager with sound + notification feedback
+	mgr := session.NewManager(renderer, func(s session.State) {
+		log.Printf("[state] %v", s)
+		switch s {
+		case session.Recording:
+			tray.SetRecording()
+			tray.PlayStartSound()
+		case session.Idle:
+			tray.SetIdle()
+			tray.PlayStopSound()
+		}
+	}, func(err error) {
+		tray.ShowNotification("typed 오류", err.Error())
+	})
+
+	// Global context for shutdown
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Hotkey (RCtrl toggle)
+	toggleCh, err := hotkey.Start(ctx)
+	if err != nil {
+		log.Printf("hotkey error: %v", err)
+		tray.ShowNotification("typed", "핫키 등록 실패: "+err.Error())
+	}
+
+	// Listen for toggle events
+	if toggleCh != nil {
+		go func() {
+			for range toggleCh {
+				log.Println("[hotkey] RCtrl toggle")
+				if err := mgr.Toggle(ctx); err != nil {
+					log.Printf("[toggle error] %v", err)
+					tray.ShowNotification("typed", "녹음 전환 실패: "+err.Error())
+				}
+			}
+		}()
+	}
+
+	// System tray (blocks)
+	tray.Run(tray.Config{
+		OnToggle: func() {
+			log.Println("[tray] toggle clicked")
+			if err := mgr.Toggle(ctx); err != nil {
+				log.Printf("[toggle error] %v", err)
+				tray.ShowNotification("typed", "녹음 전환 실패: "+err.Error())
+			}
+		},
+		OnQuit: func() {
+			log.Println("[tray] quit clicked")
+			mgr.Shutdown()
+			cancel()
+		},
+		OnReady: func() {
+			tray.ShowNotification("typed 실행 중", "오른쪽 Ctrl을 눌러 음성 인식을 시작하세요.")
+		},
+	})
 }
