@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 
 	msginterfaces "github.com/deepgram/deepgram-go-sdk/v3/pkg/api/listen/v1/websocket/interfaces"
 )
@@ -32,6 +33,8 @@ type Handler struct {
 	renderer  TranscriptRenderer
 	errWriter io.Writer
 	done      chan struct{}
+	closeOnce sync.Once // prevents double-close panic on done channel
+	OnError   func()    // optional: called on Deepgram error for session cancellation
 }
 
 // NewHandler creates a Handler that routes transcription results to the renderer.
@@ -65,13 +68,16 @@ func (h *Handler) Message(mr *msginterfaces.MessageResponse) error {
 // Error handles an error event from Deepgram.
 func (h *Handler) Error(er *msginterfaces.ErrorResponse) error {
 	fmt.Fprintf(h.errWriter, "[error] Deepgram: %s\n", er.ErrMsg)
+	if h.OnError != nil {
+		h.OnError()
+	}
 	return nil
 }
 
 // Close handles a close event from Deepgram and signals the done channel.
 func (h *Handler) Close(_ *msginterfaces.CloseResponse) error {
 	fmt.Fprintf(h.errWriter, "[disconnected] Deepgram WebSocket closed\n")
-	close(h.done)
+	h.closeOnce.Do(func() { close(h.done) })
 	return nil
 }
 
