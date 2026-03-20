@@ -73,6 +73,7 @@ var (
 )
 
 // hookCallback is the LowLevelKeyboardProc callback.
+// lParam is a kernel-provided pointer to KBDLLHOOKSTRUCT, valid for the callback duration.
 func hookCallback(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 	if nCode >= 0 && wParam == wmKeydown {
 		kb := (*kbdllHookStruct)(unsafe.Pointer(lParam))
