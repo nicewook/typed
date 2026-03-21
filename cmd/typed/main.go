@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"golang.org/x/sys/windows"
+
 	"github.com/nicewook/typed/internal/deepgram"
 	"github.com/nicewook/typed/internal/display"
 	"github.com/nicewook/typed/internal/hotkey"
@@ -80,6 +82,12 @@ func main() {
 	// API key validation
 	if err := validateAPIKey(); err != nil {
 		log.Printf("error: %v", err)
+		title, _ := windows.UTF16PtrFromString("typed - 설정 오류")
+		msg, _ := windows.UTF16PtrFromString("DEEPGRAM_API_KEY 환경변수가 설정되지 않았습니다.\n\n" +
+			"1. https://console.deepgram.com 에서 계정을 생성하세요\n" +
+			"2. API 키를 발급받으세요\n" +
+			"3. 시스템 환경변수에 DEEPGRAM_API_KEY를 추가한 뒤 다시 실행해주세요")
+		windows.MessageBox(0, msg, title, windows.MB_OK|windows.MB_ICONERROR)
 		if *debug {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		}
