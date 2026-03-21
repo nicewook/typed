@@ -13,3 +13,13 @@ Desktop.ini
 
 # Environment
 .env
+
+# Go build cache
+.gocache/
+
+# Claude
+.claude/
+
+# Crash dumps & temp files
+bash.exe.stackdump
+*.exe~
