@@ -76,6 +76,7 @@ var (
 // lParam is a kernel-provided pointer to KBDLLHOOKSTRUCT, valid for the callback duration.
 func hookCallback(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 	if nCode >= 0 && wParam == wmKeydown {
+		// lParam→unsafe.Pointer is safe: OS guarantees validity for callback lifetime.
 		kb := (*kbdllHookStruct)(unsafe.Pointer(lParam))
 		if kb.vkCode == vkRControl {
 			if deb.allow() {

@@ -3,10 +3,10 @@ package tray
 import (
 	_ "embed"
 	"log"
-	"syscall"
 	"unsafe"
 
 	"github.com/energye/systray"
+	"golang.org/x/sys/windows"
 )
 
 //go:embed icon_idle.ico
@@ -105,10 +105,10 @@ type notifyIconData struct {
 }
 
 var (
-	shell32          = syscall.NewLazyDLL("shell32.dll")
-	user32           = syscall.NewLazyDLL("user32.dll")
+	shell32          = windows.NewLazySystemDLL("shell32.dll")
+	user32Tray       = windows.NewLazySystemDLL("user32.dll")
 	pShellNotifyIcon = shell32.NewProc("Shell_NotifyIconW")
-	pFindWindow      = user32.NewProc("FindWindowW")
+	pFindWindow      = user32Tray.NewProc("FindWindowW")
 )
 
 // ShowNotification displays a system tray balloon notification.
@@ -119,7 +119,7 @@ func ShowNotification(title, message string) {
 		niifInfo  = 0x00000001
 	)
 
-	className, _ := syscall.UTF16PtrFromString("SystrayClass")
+	className, _ := windows.UTF16PtrFromString("SystrayClass")
 	hwnd, _, _ := pFindWindow.Call(uintptr(unsafe.Pointer(className)), 0)
 	if hwnd == 0 {
 		log.Printf("[tray] notification (no hwnd): %s — %s", title, message)
@@ -129,16 +129,16 @@ func ShowNotification(title, message string) {
 	var nid notifyIconData
 	nid.Size = uint32(unsafe.Sizeof(nid))
 	nid.Wnd = hwnd
-	nid.ID = 1
+	nid.ID = 100 // must match energye/systray's internal ID
 	nid.Flags = nifInfo
 	nid.InfoFlags = niifInfo
 
-	titleUTF16, _ := syscall.UTF16FromString(title)
+	titleUTF16, _ := windows.UTF16FromString(title)
 	for i := 0; i < len(titleUTF16) && i < 63; i++ {
 		nid.InfoTitle[i] = titleUTF16[i]
 	}
 
-	msgUTF16, _ := syscall.UTF16FromString(message)
+	msgUTF16, _ := windows.UTF16FromString(message)
 	for i := 0; i < len(msgUTF16) && i < 255; i++ {
 		nid.Info[i] = msgUTF16[i]
 	}

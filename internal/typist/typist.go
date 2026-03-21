@@ -1,6 +1,7 @@
 package typist
 
 import (
+	"log"
 	"sync"
 	"unicode/utf8"
 )
@@ -34,12 +35,16 @@ func (t *Typist) RenderInterim(text string) {
 	defer t.mu.Unlock()
 
 	if t.lastInterimLen > 0 {
-		_ = t.sendBackspaces(t.lastInterimLen)
+		if err := t.sendBackspaces(t.lastInterimLen); err != nil {
+			log.Printf("[typist] backspace error: %v", err)
+		}
 	}
 
 	runeCount := utf8.RuneCountInString(text)
 	if runeCount > 0 {
-		_ = t.typeText(text)
+		if err := t.typeText(text); err != nil {
+			log.Printf("[typist] type error: %v", err)
+		}
 	}
 	t.lastInterimLen = runeCount
 }
@@ -51,11 +56,15 @@ func (t *Typist) RenderFinal(text string) {
 	defer t.mu.Unlock()
 
 	if t.lastInterimLen > 0 {
-		_ = t.sendBackspaces(t.lastInterimLen)
+		if err := t.sendBackspaces(t.lastInterimLen); err != nil {
+			log.Printf("[typist] backspace error: %v", err)
+		}
 	}
 
 	if utf8.RuneCountInString(text) > 0 {
-		_ = t.typeText(text)
+		if err := t.typeText(text); err != nil {
+			log.Printf("[typist] type error: %v", err)
+		}
 	}
 	t.lastInterimLen = 0
 }

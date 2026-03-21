@@ -49,6 +49,7 @@ type Manager struct {
 	onStateChange func(State)
 	onError       func(error) // called when session ends with error (for user notification)
 	cancelSession context.CancelFunc
+	sessionDone   chan struct{} // closed when the session goroutine exits
 
 	// Overridable for testing
 	startSession func(ctx context.Context) error
@@ -90,8 +91,21 @@ func (m *Manager) Toggle(ctx context.Context) error {
 
 	switch m.state {
 	case Idle:
+		// Wait for any previous session goroutine to fully exit before starting a new one.
+		if m.sessionDone != nil {
+			done := m.sessionDone
+			m.mu.Unlock()
+			<-done
+			m.mu.Lock()
+			// Re-check state after re-acquiring lock.
+			if m.state != Idle {
+				return ErrBusy
+			}
+		}
+
 		sessionCtx, cancel := context.WithCancel(ctx)
 		m.cancelSession = cancel
+		m.sessionDone = make(chan struct{})
 		m.setState(Recording)
 
 		go func() {
@@ -99,6 +113,7 @@ func (m *Manager) Toggle(ctx context.Context) error {
 
 			m.mu.Lock()
 			m.setState(Idle)
+			close(m.sessionDone)
 			m.mu.Unlock()
 
 			if err != nil && !errors.Is(err, context.Canceled) {
@@ -147,8 +162,8 @@ func (m *Manager) defaultStartSession(ctx context.Context) error {
 		sessionCancel()
 	}
 
-	// 3. Deepgram client
-	dgClient, err := deepgram.NewClient(context.Background(), handler)
+	// 3. Deepgram client — use sessionCtx so cancellation closes the WebSocket
+	dgClient, err := deepgram.NewClient(sessionCtx, handler)
 	if err != nil {
 		return fmt.Errorf("deepgram client: %w", err)
 	}
@@ -198,8 +213,11 @@ func (m *Manager) defaultStartSession(ctx context.Context) error {
 }
 
 func (m *Manager) defaultStopSession() {
-	if m.cancelSession != nil {
-		m.cancelSession()
+	m.mu.Lock()
+	cancel := m.cancelSession
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 
@@ -233,9 +251,11 @@ func finalizeWithTimeout(f finalizer, done <-chan struct{}, timeout time.Duratio
 		<-done
 		close(ch)
 	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case <-ch:
-	case <-time.After(timeout):
+	case <-timer.C:
 		fmt.Fprintln(os.Stderr, "[warning] finalize timeout, proceeding with shutdown")
 	}
 }

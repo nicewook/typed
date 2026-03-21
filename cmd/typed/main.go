@@ -72,6 +72,9 @@ func main() {
 			os.Exit(1)
 		}
 		defer logFile.Close()
+		// In GUI mode (-H windowsgui), os.Stderr is invalid.
+		// Redirect it to the log file so Deepgram SDK and session errors don't panic.
+		os.Stderr = logFile
 	}
 
 	// API key validation

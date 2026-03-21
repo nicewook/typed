@@ -4,12 +4,15 @@ import (
 	"context"
 	"os"
 	"strconv"
+	"sync"
 
 	interfaces "github.com/deepgram/deepgram-go-sdk/v3/pkg/client/interfaces"
 	client "github.com/deepgram/deepgram-go-sdk/v3/pkg/client/listen"
 
 	msginterfaces "github.com/deepgram/deepgram-go-sdk/v3/pkg/api/listen/v1/websocket/interfaces"
 )
+
+var initOnce sync.Once
 
 // BuildClientOptions returns ClientOptions with keep-alive enabled.
 func BuildClientOptions() *interfaces.ClientOptions {
@@ -51,8 +54,10 @@ type Client struct {
 // NewClient creates a Deepgram live transcription client.
 // API key is read from DEEPGRAM_API_KEY environment variable.
 func NewClient(ctx context.Context, handler msginterfaces.LiveMessageCallback) (*Client, error) {
-	client.Init(client.InitLib{
-		LogLevel: client.LogLevelDefault,
+	initOnce.Do(func() {
+		client.Init(client.InitLib{
+			LogLevel: client.LogLevelDefault,
+		})
 	})
 
 	cOptions := BuildClientOptions()
