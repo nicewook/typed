@@ -3,6 +3,7 @@ package deepgram
 import (
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 
@@ -35,6 +36,7 @@ type Handler struct {
 	done      chan struct{}
 	closeOnce sync.Once   // prevents double-close panic on done channel
 	OnError   func(error) // optional: called on Deepgram error for session cancellation
+	debug     bool
 }
 
 // NewHandler creates a Handler that routes transcription results to the renderer.
@@ -44,11 +46,33 @@ func NewHandler(renderer TranscriptRenderer, errWriter io.Writer) *Handler {
 		renderer:  renderer,
 		errWriter: errWriter,
 		done:      make(chan struct{}),
+		debug:     os.Getenv("TYPED_DEBUG_DEEPGRAM") != "",
 	}
 }
 
 // Message handles a transcription result from Deepgram.
 func (h *Handler) Message(mr *msginterfaces.MessageResponse) error {
+	if h.debug {
+		transcript := ""
+		altCount := 0
+		if mr != nil {
+			altCount = len(mr.Channel.Alternatives)
+			if altCount > 0 {
+				transcript = strings.TrimSpace(mr.Channel.Alternatives[0].Transcript)
+			}
+			fmt.Fprintf(
+				h.errWriter,
+				"[debug] deepgram message is_final=%t speech_final=%t alt_count=%d transcript=%q\n",
+				mr.IsFinal,
+				mr.SpeechFinal,
+				altCount,
+				transcript,
+			)
+		}
+	}
+	if mr == nil {
+		return nil
+	}
 	if h.renderer == nil {
 		return nil
 	}
@@ -64,6 +88,19 @@ func (h *Handler) Message(mr *msginterfaces.MessageResponse) error {
 		h.renderer.RenderFinal(text)
 	} else {
 		h.renderer.RenderInterim(text)
+	}
+	return nil
+}
+
+// UtteranceEnd logs utterance boundaries when debug tracing is enabled.
+func (h *Handler) UtteranceEnd(ur *msginterfaces.UtteranceEndResponse) error {
+	if h.debug && ur != nil {
+		fmt.Fprintf(
+			h.errWriter,
+			"[debug] deepgram utterance_end channel=%v last_word_end=%.3f\n",
+			ur.Channel,
+			ur.LastWordEnd,
+		)
 	}
 	return nil
 }

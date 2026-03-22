@@ -86,6 +86,39 @@ func TestHandler_Message_Final(t *testing.T) {
 	}
 }
 
+func TestHandler_Message_DebugLogsRawEvent(t *testing.T) {
+	t.Setenv("TYPED_DEBUG_DEEPGRAM", "1")
+
+	m := &mockRenderer{}
+	errBuf := &bytes.Buffer{}
+	h := NewHandler(m, errBuf)
+
+	err := h.Message(&msginterfaces.MessageResponse{
+		IsFinal:     true,
+		SpeechFinal: true,
+		Channel: msginterfaces.Channel{
+			Alternatives: []msginterfaces.Alternative{{Transcript: "hello"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	output := errBuf.String()
+	if !bytes.Contains([]byte(output), []byte("[debug] deepgram message")) {
+		t.Fatalf("expected debug message log, got: %s", output)
+	}
+	if !bytes.Contains([]byte(output), []byte("is_final=true")) {
+		t.Fatalf("expected is_final field in log, got: %s", output)
+	}
+	if !bytes.Contains([]byte(output), []byte("speech_final=true")) {
+		t.Fatalf("expected speech_final field in log, got: %s", output)
+	}
+	if !bytes.Contains([]byte(output), []byte(`transcript="hello"`)) {
+		t.Fatalf("expected transcript in log, got: %s", output)
+	}
+}
+
 func TestHandler_Message_EmptyTranscript(t *testing.T) {
 	m := &mockRenderer{}
 	errBuf := &bytes.Buffer{}
@@ -219,6 +252,30 @@ func TestHandler_Close_SignalsDone(t *testing.T) {
 		// success — channel is closed
 	default:
 		t.Fatal("expected done channel to be closed after Close callback")
+	}
+}
+
+func TestHandler_UtteranceEnd_DebugLogsEvent(t *testing.T) {
+	t.Setenv("TYPED_DEBUG_DEEPGRAM", "1")
+
+	m := &mockRenderer{}
+	errBuf := &bytes.Buffer{}
+	h := NewHandler(m, errBuf)
+
+	err := h.UtteranceEnd(&msginterfaces.UtteranceEndResponse{
+		Channel:     []int{0, 1},
+		LastWordEnd: 1.25,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	output := errBuf.String()
+	if !bytes.Contains([]byte(output), []byte("[debug] deepgram utterance_end")) {
+		t.Fatalf("expected utterance_end debug log, got: %s", output)
+	}
+	if !bytes.Contains([]byte(output), []byte("last_word_end=1.250")) {
+		t.Fatalf("expected last_word_end in log, got: %s", output)
 	}
 }
 
