@@ -4,6 +4,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestTrySend_Available(t *testing.T) {
@@ -81,6 +82,26 @@ func TestTrySend_DataIsCopied(t *testing.T) {
 	}
 }
 
+func TestTrySend_OpaquePCMBytesAreCopiedAsIs(t *testing.T) {
+	ch := make(chan []byte, 1)
+	var counter atomic.Int64
+	data := []byte{0x34, 0x12, 0x78}
+
+	if !trySend(ch, data, &counter) {
+		t.Fatal("expected trySend to accept raw PCM bytes")
+	}
+
+	received := <-ch
+	if len(received) != len(data) {
+		t.Fatalf("expected copied buffer length %d, got %d", len(data), len(received))
+	}
+	for i := range data {
+		if received[i] != data[i] {
+			t.Fatalf("expected copied byte %d to match %d, got %d", i, data[i], received[i])
+		}
+	}
+}
+
 func TestDroppedFrames_Concurrent(t *testing.T) {
 	ch := make(chan []byte) // unbuffered = always full for non-blocking send
 	var counter atomic.Int64
@@ -109,5 +130,55 @@ func TestDroppedFrames_Method(t *testing.T) {
 	c.droppedFrames.Add(5)
 	if c.DroppedFrames() != 5 {
 		t.Errorf("expected 5 dropped frames, got %d", c.DroppedFrames())
+	}
+}
+
+func TestCaptureLevelCallback_DoesNotBlockAudioSend(t *testing.T) {
+	ch := make(chan []byte, 1)
+	callbackEntered := make(chan struct{})
+	releaseCallback := make(chan struct{})
+
+	c := &Capture{}
+	c.SetLevelCallback(func(level float64) {
+		if level <= 0 {
+			t.Errorf("expected a positive level, got %f", level)
+		}
+		close(callbackEntered)
+		<-releaseCallback
+	})
+
+	frame := []byte{0xFF, 0x7F}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.handleRecvFrames(ch, frame)
+	}()
+
+	select {
+	case received := <-ch:
+		if len(received) != len(frame) {
+			t.Fatalf("expected copied frame length %d, got %d", len(frame), len(received))
+		}
+		for i := range frame {
+			if received[i] != frame[i] {
+				t.Fatalf("expected frame byte %d to match %d, got %d", i, frame[i], received[i])
+			}
+		}
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("expected PCM send to complete before level callback returns")
+	}
+
+	select {
+	case <-callbackEntered:
+	case <-time.After(250 * time.Millisecond):
+		t.Fatal("expected level callback to be entered")
+	}
+
+	close(releaseCallback)
+
+	select {
+	case <-done:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("expected capture callback helper to finish after releasing level callback")
 	}
 }

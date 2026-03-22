@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -16,6 +17,7 @@ import (
 	"github.com/nicewook/typed/internal/display"
 	"github.com/nicewook/typed/internal/hotkey"
 	"github.com/nicewook/typed/internal/input"
+	"github.com/nicewook/typed/internal/overlay"
 	"github.com/nicewook/typed/internal/session"
 	"github.com/nicewook/typed/internal/tray"
 	"github.com/nicewook/typed/internal/typist"
@@ -23,7 +25,22 @@ import (
 
 var errMissingAPIKey = errors.New("DEEPGRAM_API_KEY environment variable is not set")
 
+var (
+	newOverlayController = overlay.NewController
+	setTrayRecording     = tray.SetRecording
+	setTrayStopping      = tray.SetStopping
+	setTrayIdle          = tray.SetIdle
+	playStartSound       = tray.PlayStartSound
+	playStopSound        = tray.PlayStopSound
+)
+
 const shutdownTimeout = 2 * time.Second
+
+type appRuntime struct {
+	manager       *session.Manager
+	onStateChange func(session.State)
+	cleanup       func()
+}
 
 // multiRenderer fans out transcription to two renderers (e.g., Typist + Console in debug mode).
 type multiRenderer struct {
@@ -71,6 +88,69 @@ func setupLogging() (*os.File, error) {
 	return logFile, nil
 }
 
+func newAppRuntime(renderer deepgram.TranscriptRenderer, onError func(error)) appRuntime {
+	overlayController, err := newOverlayController()
+	if err != nil {
+		log.Printf("[overlay] init failed: %v", err)
+		overlayController = nil
+	}
+	var overlayMu sync.RWMutex
+	currentOverlay := overlayController
+
+	withOverlay := func(fn func(overlay.Controller)) {
+		overlayMu.RLock()
+		defer overlayMu.RUnlock()
+		if currentOverlay != nil {
+			fn(currentOverlay)
+		}
+	}
+
+	onStateChange := func(s session.State) {
+		log.Printf("[state] %v", s)
+		switch s {
+		case session.Recording:
+			withOverlay(func(controller overlay.Controller) { controller.Show() })
+			setTrayRecording()
+			playStartSound()
+		case session.Stopping:
+			withOverlay(func(controller overlay.Controller) { controller.Hide() })
+			setTrayStopping()
+			playStopSound()
+		case session.Idle:
+			setTrayIdle()
+		}
+	}
+
+	mgr := session.NewManager(renderer, onStateChange, onError)
+	if currentOverlay != nil {
+		mgr.SetLevelCallback(func(level float64) {
+			withOverlay(func(controller overlay.Controller) { controller.SetLevel(level) })
+		})
+	}
+
+	cleanup := func() {
+		mgr.SetLevelCallback(nil)
+
+		overlayMu.Lock()
+		current := currentOverlay
+		currentOverlay = nil
+		overlayMu.Unlock()
+
+		if current == nil {
+			return
+		}
+		if err := current.Close(); err != nil {
+			log.Printf("[overlay] close failed: %v", err)
+		}
+	}
+
+	return appRuntime{
+		manager:       mgr,
+		onStateChange: onStateChange,
+		cleanup:       cleanup,
+	}
+}
+
 func main() {
 	debug := flag.Bool("debug", false, "enable debug mode (console output)")
 	flag.Parse()
@@ -114,22 +194,11 @@ func main() {
 		renderer = typ
 	}
 
-	// Session Manager with sound + notification feedback
-	mgr := session.NewManager(renderer, func(s session.State) {
-		log.Printf("[state] %v", s)
-		switch s {
-		case session.Recording:
-			tray.SetRecording()
-			tray.PlayStartSound()
-		case session.Stopping:
-			tray.SetStopping()
-		case session.Idle:
-			tray.SetIdle()
-			tray.PlayStopSound()
-		}
-	}, func(err error) {
+	runtime := newAppRuntime(renderer, func(err error) {
 		tray.ShowNotification("typed 오류", err.Error())
 	})
+	defer runtime.cleanup()
+	mgr := runtime.manager
 
 	// Global context for shutdown
 	ctx, cancel := context.WithCancel(context.Background())
