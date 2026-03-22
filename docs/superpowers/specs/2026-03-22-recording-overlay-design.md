@@ -75,6 +75,7 @@ Session state transitions already flow through `cmd/typed/main.go`. Extend that 
 - `Idle` triggers overlay hide + stop sound
 
 This avoids hiding the overlay too early while the session is still draining/finalizing.
+The stop sound should play only when the overlay actually disappears on return to `Idle`, not when the user first requests stop and the session enters `Stopping`.
 
 ### Audio level path
 
@@ -96,6 +97,7 @@ The visualization is intentionally approximate. It only needs to distinguish qui
 - Soft border or glow kept subtle
 - Roughly 8-12 dots centered horizontally
 - No text, icons, or app name
+- Window must be click-through and non-activating so it never steals focus or intercepts input from the active app
 
 ### Animation
 
@@ -113,6 +115,7 @@ The target feel is restrained and polished, not loud or exaggerated.
 - Sounds should feel understated and premium rather than alert-like
 - Playback stays asynchronous
 - Failure to play a sound only logs the problem
+- Preferred asset format is bundled `.wav` files stored with app-owned assets in the repository/binary packaging flow
 
 Bundling can be done using local assets plus runtime playback through existing Windows audio mechanisms, provided the implementation remains self-contained for distribution.
 
