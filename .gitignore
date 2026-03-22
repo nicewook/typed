@@ -20,6 +20,9 @@ Desktop.ini
 # Claude
 .claude/
 
+# Git worktrees
+.worktrees/
+
 # Crash dumps & temp files
 bash.exe.stackdump
 *.exe~
