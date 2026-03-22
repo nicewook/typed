@@ -20,7 +20,7 @@ import (
 type State int
 
 const (
-	Idle      State = iota
+	Idle State = iota
 	Recording
 	Stopping
 )
@@ -47,13 +47,20 @@ type Manager struct {
 	state         State
 	renderer      deepgram.TranscriptRenderer
 	onStateChange func(State)
-	onError       func(error) // called when session ends with error (for user notification)
-	cancelSession context.CancelFunc
+	onError       func(error)   // called when session ends with error (for user notification)
 	sessionDone   chan struct{} // closed when the session goroutine exits
+	sessionCancel context.CancelFunc
+	pendingStop   bool
+	pendingAbort  bool
+	actualStop    func()
+	actualAbort   func()
 
 	// Overridable for testing
-	startSession func(ctx context.Context) error
-	stopSession  func()
+	startSession   func(ctx context.Context) error
+	stopSession    func()
+	abortSession   func()
+	newCapture     func() (captureDevice, error)
+	newLiveSession func(ctx context.Context, renderer deepgram.TranscriptRenderer, errWriter io.Writer, onError func(error)) (liveSession, error)
 }
 
 // NewManager creates a Manager. renderer is used for transcription output.
@@ -66,7 +73,8 @@ func NewManager(renderer deepgram.TranscriptRenderer, onStateChange func(State),
 		onError:       onError,
 	}
 	m.startSession = m.defaultStartSession
-	m.stopSession = m.defaultStopSession
+	m.newCapture = newAudioCapture
+	m.newLiveSession = newDeepgramLiveSession
 	return m
 }
 
@@ -79,15 +87,69 @@ func (m *Manager) State() State {
 
 func (m *Manager) setState(s State) {
 	m.state = s
-	if m.onStateChange != nil {
-		m.onStateChange(s)
+}
+
+func (m *Manager) stateCallback(s State) func() {
+	if m.onStateChange == nil {
+		return nil
+	}
+	onStateChange := m.onStateChange
+	return func() {
+		onStateChange(s)
+	}
+}
+
+func (m *Manager) requestStop() {
+	m.mu.Lock()
+	stop := m.actualStop
+	if stop == nil {
+		m.pendingStop = true
+	}
+	m.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+}
+
+func (m *Manager) requestAbort() {
+	m.mu.Lock()
+	abort := m.actualAbort
+	cancel := m.sessionCancel
+	if abort == nil {
+		m.pendingAbort = true
+	}
+	m.mu.Unlock()
+	if abort != nil {
+		abort()
+		return
+	}
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (m *Manager) installSessionControls(stop, abort func()) {
+	m.mu.Lock()
+	m.actualStop = stop
+	m.actualAbort = abort
+	pendingAbort := m.pendingAbort
+	pendingStop := m.pendingStop && !pendingAbort
+	m.pendingAbort = false
+	m.pendingStop = false
+	m.mu.Unlock()
+
+	if pendingAbort {
+		abort()
+		return
+	}
+	if pendingStop {
+		stop()
 	}
 }
 
 // Toggle starts or stops recording based on the current state.
 func (m *Manager) Toggle(ctx context.Context) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 
 	switch m.state {
 	case Idle:
@@ -99,27 +161,60 @@ func (m *Manager) Toggle(ctx context.Context) error {
 			m.mu.Lock()
 			// Re-check state after re-acquiring lock.
 			if m.state != Idle {
+				m.mu.Unlock()
 				return ErrBusy
 			}
 		}
 
 		sessionCtx, cancel := context.WithCancel(ctx)
-		m.cancelSession = cancel
+		m.sessionCancel = cancel
+		m.pendingStop = false
+		m.pendingAbort = false
+		m.actualStop = nil
+		m.actualAbort = nil
+		if m.stopSession == nil {
+			m.stopSession = m.requestStop
+		}
+		if m.abortSession == nil {
+			m.abortSession = m.requestAbort
+		}
 		m.sessionDone = make(chan struct{})
 		m.setState(Recording)
+		callback := m.stateCallback(Recording)
+		m.mu.Unlock()
+		if callback != nil {
+			callback()
+		}
 
 		go func() {
 			err := m.startSession(sessionCtx)
 
+			var idleCallback func()
+			onError := m.onError
 			m.mu.Lock()
 			m.setState(Idle)
-			close(m.sessionDone)
+			idleCallback = m.stateCallback(Idle)
+			done := m.sessionDone
+			m.sessionDone = nil
+			m.sessionCancel = nil
+			m.pendingStop = false
+			m.pendingAbort = false
+			m.actualStop = nil
+			m.actualAbort = nil
+			m.stopSession = nil
+			m.abortSession = nil
+			if done != nil {
+				close(done)
+			}
 			m.mu.Unlock()
 
+			if idleCallback != nil {
+				idleCallback()
+			}
 			if err != nil && !errors.Is(err, context.Canceled) {
 				log.Printf("[session error] %v", err)
-				if m.onError != nil {
-					m.onError(err)
+				if onError != nil {
+					onError(err)
 				}
 			}
 		}()
@@ -128,114 +223,163 @@ func (m *Manager) Toggle(ctx context.Context) error {
 
 	case Recording:
 		m.setState(Stopping)
+		stopSession := m.stopSession
+		callback := m.stateCallback(Stopping)
+		m.mu.Unlock()
+		if callback != nil {
+			callback()
+		}
 		go func() {
-			m.stopSession()
+			stopSession()
 		}()
 		return nil
 
 	case Stopping:
+		m.mu.Unlock()
 		return ErrBusy
 
 	default:
+		m.mu.Unlock()
 		return fmt.Errorf("unknown state: %v", m.state)
 	}
 }
 
-// Shutdown stops any active session.
-func (m *Manager) Shutdown() {
+// Shutdown requests a bounded graceful stop and aborts if the deadline expires.
+func (m *Manager) Shutdown(ctx context.Context) error {
 	m.mu.Lock()
-	if m.cancelSession != nil {
-		m.cancelSession()
+	state := m.state
+	done := m.sessionDone
+	stopSession := m.stopSession
+	abortSession := m.abortSession
+	var callback func()
+	if state == Recording {
+		m.setState(Stopping)
+		callback = m.stateCallback(Stopping)
 	}
 	m.mu.Unlock()
+	if callback != nil {
+		callback()
+	}
+
+	switch state {
+	case Idle:
+		return nil
+	case Recording:
+		if stopSession != nil {
+			stopSession()
+		}
+	case Stopping:
+	}
+
+	if done == nil {
+		return nil
+	}
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		if abortSession != nil {
+			abortSession()
+		}
+		return ctx.Err()
+	}
 }
 
 func (m *Manager) defaultStartSession(ctx context.Context) error {
-	// 1. Create a cancellable context so Deepgram errors can stop the session
-	sessionCtx, sessionCancel := context.WithCancel(ctx)
-	defer sessionCancel()
+	captureCtx, stopCapture := context.WithCancel(ctx)
+	sessionCtx, abortTransport := context.WithCancel(ctx)
 
-	// 2. Deepgram handler with error callback to cancel session
-	handler := deepgram.NewHandler(m.renderer, os.Stderr)
-	handler.OnError = func() {
-		log.Println("[session] Deepgram error → stopping session")
-		sessionCancel()
+	var stopOnce sync.Once
+	stopCaptureGracefully := func() {
+		stopOnce.Do(stopCapture)
+	}
+	var abortOnce sync.Once
+	abortSession := func() {
+		stopCaptureGracefully()
+		abortOnce.Do(abortTransport)
+	}
+	m.installSessionControls(stopCaptureGracefully, abortSession)
+
+	var sessionErrMu sync.Mutex
+	var sessionErr error
+	recordSessionError := func(err error) {
+		if err == nil {
+			return
+		}
+		sessionErrMu.Lock()
+		defer sessionErrMu.Unlock()
+		if sessionErr == nil {
+			sessionErr = err
+		}
 	}
 
-	// 3. Deepgram client — use sessionCtx so cancellation closes the WebSocket
-	dgClient, err := deepgram.NewClient(sessionCtx, handler)
+	dgSession, err := m.newLiveSession(sessionCtx, m.renderer, os.Stderr, func(err error) {
+		log.Println("[session] Deepgram error → aborting session")
+		recordSessionError(err)
+		abortSession()
+	})
 	if err != nil {
 		return fmt.Errorf("deepgram client: %w", err)
 	}
-	defer dgClient.Finish()
+	defer dgSession.Finish()
 
-	// 4. Connect
-	if !dgClient.Connect() {
+	if !dgSession.Connect() {
 		return fmt.Errorf("failed to connect to Deepgram")
 	}
 
-	// 5. Audio channel
 	audioCh := make(chan []byte, 64)
 
-	// 6. Microphone capture
-	mic, err := audio.NewCapture()
+	mic, err := m.newCapture()
 	if err != nil {
 		return fmt.Errorf("audio capture: %w", err)
 	}
 	defer mic.Close()
 
-	// 7. errgroup goroutine management
-	g, egCtx := errgroup.WithContext(sessionCtx)
+	g := new(errgroup.Group)
 
 	g.Go(func() error {
 		defer close(audioCh)
-		return mic.StreamTo(egCtx, audioCh)
+		return mic.StreamTo(captureCtx, audioCh)
 	})
 
 	g.Go(func() error {
-		return drainToWriter(egCtx, audioCh, dgClient)
+		err := drainToWriter(audioCh, dgSession)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			abortSession()
+		}
+		return err
 	})
 
-	// 8. Wait
-	if err := g.Wait(); err != nil && !errors.Is(err, context.Canceled) {
-		fmt.Fprintf(os.Stderr, "[error] %v\n", err)
+	waitErr := g.Wait()
+	if waitErr != nil && !errors.Is(waitErr, context.Canceled) {
+		recordSessionError(waitErr)
 	}
 
-	// 9. Log dropped frames
 	if dropped := mic.DroppedFrames(); dropped > 0 {
 		fmt.Fprintf(os.Stderr, "[warning] dropped %d audio frames\n", dropped)
 	}
 
-	// 10. Finalize
-	finalizeWithTimeout(dgClient, handler.Done(), 2*time.Second)
+	if sessionCtx.Err() == nil {
+		finalizeWithTimeout(dgSession, dgSession.Done(), 2*time.Second)
+	}
 
+	sessionErrMu.Lock()
+	defer sessionErrMu.Unlock()
+	if sessionErr != nil {
+		return sessionErr
+	}
 	return nil
 }
 
-func (m *Manager) defaultStopSession() {
-	m.mu.Lock()
-	cancel := m.cancelSession
-	m.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-}
-
 // drainToWriter reads audio chunks from audioCh and writes them to w.
-func drainToWriter(ctx context.Context, audioCh <-chan []byte, w io.Writer) error {
-	for {
-		select {
-		case chunk, ok := <-audioCh:
-			if !ok {
-				return nil
-			}
-			if _, err := w.Write(chunk); err != nil {
-				return fmt.Errorf("websocket write: %w", err)
-			}
-		case <-ctx.Done():
-			return ctx.Err()
+func drainToWriter(audioCh <-chan []byte, w io.Writer) error {
+	for chunk := range audioCh {
+		if _, err := w.Write(chunk); err != nil {
+			return fmt.Errorf("websocket write: %w", err)
 		}
 	}
+	return nil
 }
 
 // finalizer is an interface for types that support Finalize.
@@ -243,19 +387,65 @@ type finalizer interface {
 	Finalize() error
 }
 
+type captureDevice interface {
+	StreamTo(ctx context.Context, audioCh chan<- []byte) error
+	DroppedFrames() int64
+	Close()
+}
+
+type liveSession interface {
+	io.Writer
+	Connect() bool
+	Finalize() error
+	Finish()
+	Done() <-chan struct{}
+}
+
+type deepgramLiveSession struct {
+	client *deepgram.Client
+	done   <-chan struct{}
+}
+
+func (s *deepgramLiveSession) Connect() bool               { return s.client.Connect() }
+func (s *deepgramLiveSession) Write(p []byte) (int, error) { return s.client.Write(p) }
+func (s *deepgramLiveSession) Finalize() error             { return s.client.Finalize() }
+func (s *deepgramLiveSession) Finish()                     { s.client.Finish() }
+func (s *deepgramLiveSession) Done() <-chan struct{}       { return s.done }
+func newAudioCapture() (captureDevice, error)              { return audio.NewCapture() }
+func newDeepgramLiveSession(ctx context.Context, renderer deepgram.TranscriptRenderer, errWriter io.Writer, onError func(error)) (liveSession, error) {
+	handler := deepgram.NewHandler(renderer, errWriter)
+	handler.OnError = onError
+	client, err := deepgram.NewClient(ctx, handler)
+	if err != nil {
+		return nil, err
+	}
+	return &deepgramLiveSession{client: client, done: handler.Done()}, nil
+}
+
 // finalizeWithTimeout calls f.Finalize() and waits for done to close.
 func finalizeWithTimeout(f finalizer, done <-chan struct{}, timeout time.Duration) {
-	ch := make(chan struct{})
+	finalized := make(chan error, 1)
 	go func() {
-		f.Finalize()
-		<-done
-		close(ch)
+		finalized <- f.Finalize()
 	}()
+
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
+
 	select {
-	case <-ch:
+	case err := <-finalized:
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[warning] finalize error: %v\n", err)
+			return
+		}
 	case <-timer.C:
 		fmt.Fprintln(os.Stderr, "[warning] finalize timeout, proceeding with shutdown")
+		return
+	}
+
+	select {
+	case <-done:
+	case <-timer.C:
+		fmt.Fprintln(os.Stderr, "[warning] close timeout, proceeding with shutdown")
 	}
 }

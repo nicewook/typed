@@ -1,3 +1,5 @@
+> Historical document. This file describes the earlier console-app architecture and is superseded by [README.md](../../README.md) and [context.md](../../context.md).
+
 # typed — 실시간 한국어 음성인식(STT) 콘솔 애플리케이션
 
 ## 1. 프로젝트 개요

@@ -20,10 +20,11 @@ var current *Tray
 
 // Tray manages the system tray icon and menu.
 type Tray struct {
-	menuToggle *systray.MenuItem
-	menuQuit   *systray.MenuItem
-	onToggle   func()
-	onQuit     func()
+	menuToggle      *systray.MenuItem
+	menuQuit        *systray.MenuItem
+	onToggle        func()
+	onQuit          func()
+	hotkeyAvailable bool
 }
 
 // Config holds callbacks for tray events.
@@ -39,6 +40,7 @@ func Run(cfg Config) {
 	var t Tray
 	t.onToggle = cfg.OnToggle
 	t.onQuit = cfg.OnQuit
+	t.hotkeyAvailable = true
 	current = &t
 
 	systray.Run(func() {
@@ -70,11 +72,19 @@ func Run(cfg Config) {
 	})
 }
 
+func idleTooltip() string {
+	if current != nil && !current.hotkeyAvailable {
+		return "typed — 트레이 메뉴로 사용 (핫키 사용 불가)"
+	}
+	return "typed — 음성인식 (오른쪽 Ctrl로 토글)"
+}
+
 // SetRecording updates the tray icon, tooltip, and menu text for recording state.
 func SetRecording() {
 	systray.SetIcon(iconRecording)
 	systray.SetTooltip("typed — 녹음 중...")
 	if current != nil && current.menuToggle != nil {
+		current.menuToggle.Enable()
 		current.menuToggle.SetTitle("녹음 중지")
 	}
 }
@@ -82,10 +92,38 @@ func SetRecording() {
 // SetIdle updates the tray icon, tooltip, and menu text for idle state.
 func SetIdle() {
 	systray.SetIcon(iconIdle)
-	systray.SetTooltip("typed — 음성인식 (오른쪽 Ctrl로 토글)")
+	systray.SetTooltip(idleTooltip())
 	if current != nil && current.menuToggle != nil {
+		current.menuToggle.Enable()
 		current.menuToggle.SetTitle("녹음 시작")
+		if current.hotkeyAvailable {
+			current.menuToggle.SetTooltip("RCtrl 키로도 토글 가능")
+		} else {
+			current.menuToggle.SetTooltip("핫키 사용 불가 - 트레이 메뉴로 사용")
+		}
 	}
+}
+
+// SetStopping updates the tray UI while the session is draining/finalizing.
+func SetStopping() {
+	systray.SetIcon(iconRecording)
+	systray.SetTooltip("typed — 정리 중...")
+	if current != nil && current.menuToggle != nil {
+		current.menuToggle.SetTitle("정리 중...")
+		current.menuToggle.Disable()
+	}
+}
+
+// SetHotkeyUnavailable marks the tray as menu-only mode when global hotkey registration fails.
+func SetHotkeyUnavailable() {
+	if current == nil {
+		return
+	}
+	current.hotkeyAvailable = false
+	if current.menuToggle != nil {
+		current.menuToggle.SetTooltip("핫키 사용 불가 - 트레이 메뉴로 사용")
+	}
+	systray.SetTooltip(idleTooltip())
 }
 
 // Windows Shell_NotifyIcon structures for balloon notifications.

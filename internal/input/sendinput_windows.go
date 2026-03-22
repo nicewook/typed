@@ -116,19 +116,40 @@ func buildBackspaceInputs(n int) []input {
 	return inputs
 }
 
+type sendInputFunc func([]input) (uintptr, error)
+
 func sendInputs(inputs []input) error {
+	return sendInputsWithCall(inputs, callSendInput)
+}
+
+func sendInputsWithCall(inputs []input, call sendInputFunc) error {
 	if len(inputs) == 0 {
 		return nil
 	}
+
+	ret, err := call(inputs)
+	if ret == uintptr(len(inputs)) {
+		return nil
+	}
+	if ret == 0 {
+		if err != nil {
+			return fmt.Errorf("SendInput failed: %w", err)
+		}
+		return fmt.Errorf("SendInput failed")
+	}
+	if err != nil {
+		return fmt.Errorf("SendInput partial send: sent %d of %d: %w", ret, len(inputs), err)
+	}
+	return fmt.Errorf("SendInput partial send: sent %d of %d", ret, len(inputs))
+}
+
+func callSendInput(inputs []input) (uintptr, error) {
 	ret, _, err := pSendInput.Call(
 		uintptr(len(inputs)),
 		uintptr(unsafe.Pointer(&inputs[0])),
 		uintptr(unsafe.Sizeof(inputs[0])),
 	)
-	if ret == 0 {
-		return fmt.Errorf("SendInput failed: %w", err)
-	}
-	return nil
+	return ret, err
 }
 
 // TypeText types the given Unicode string at the currently focused cursor position.

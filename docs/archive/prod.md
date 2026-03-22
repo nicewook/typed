@@ -1,3 +1,5 @@
+> Historical document. This file contains the earlier console/WebSocket implementation plan and is superseded by [README.md](../../README.md) and [context.md](../../context.md).
+
 # typed Phase 2 구현 계획: WebSocket 실시간 스트리밍 (TDD)
 
 ## Context

@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"time"
 
 	"golang.org/x/sys/windows"
 
@@ -21,6 +22,8 @@ import (
 )
 
 var errMissingAPIKey = errors.New("DEEPGRAM_API_KEY environment variable is not set")
+
+const shutdownTimeout = 2 * time.Second
 
 // multiRenderer fans out transcription to two renderers (e.g., Typist + Console in debug mode).
 type multiRenderer struct {
@@ -43,6 +46,12 @@ func validateAPIKey() error {
 		return errMissingAPIKey
 	}
 	return nil
+}
+
+func showStartupDialog(title, message string) {
+	titlePtr, _ := windows.UTF16PtrFromString(title)
+	messagePtr, _ := windows.UTF16PtrFromString(message)
+	windows.MessageBox(0, messagePtr, titlePtr, windows.MB_OK|windows.MB_ICONERROR)
 }
 
 func setupLogging() (*os.File, error) {
@@ -70,7 +79,7 @@ func main() {
 	if !*debug {
 		logFile, err := setupLogging()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "failed to setup logging: %v\n", err)
+			showStartupDialog("typed - 로그 초기화 실패", "로그 파일을 준비하지 못했습니다.\n\n"+err.Error())
 			os.Exit(1)
 		}
 		defer logFile.Close()
@@ -82,12 +91,10 @@ func main() {
 	// API key validation
 	if err := validateAPIKey(); err != nil {
 		log.Printf("error: %v", err)
-		title, _ := windows.UTF16PtrFromString("typed - 설정 오류")
-		msg, _ := windows.UTF16PtrFromString("DEEPGRAM_API_KEY 환경변수가 설정되지 않았습니다.\n\n" +
-			"1. https://console.deepgram.com 에서 계정을 생성하세요\n" +
-			"2. API 키를 발급받으세요\n" +
+		showStartupDialog("typed - 설정 오류", "DEEPGRAM_API_KEY 환경변수가 설정되지 않았습니다.\n\n"+
+			"1. https://console.deepgram.com 에서 계정을 생성하세요\n"+
+			"2. API 키를 발급받으세요\n"+
 			"3. 시스템 환경변수에 DEEPGRAM_API_KEY를 추가한 뒤 다시 실행해주세요")
-		windows.MessageBox(0, msg, title, windows.MB_OK|windows.MB_ICONERROR)
 		if *debug {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		}
@@ -96,7 +103,10 @@ func main() {
 
 	// Renderer: Typist for cursor-position typing, optionally with ConsoleRenderer in debug mode
 	var renderer deepgram.TranscriptRenderer
-	typ := typist.New(input.TypeText, input.SendBackspaces)
+	typ := typist.New(input.TypeText, input.SendBackspaces, func(err error) {
+		log.Printf("[typist] safe mode: %v", err)
+		tray.ShowNotification("typed 입력 보호", "입력 동기화가 어긋나 중간 타이핑을 잠시 중단합니다.")
+	})
 	if *debug {
 		console := display.NewConsoleRenderer(os.Stdout)
 		renderer = &multiRenderer{primary: typ, secondary: console}
@@ -111,6 +121,8 @@ func main() {
 		case session.Recording:
 			tray.SetRecording()
 			tray.PlayStartSound()
+		case session.Stopping:
+			tray.SetStopping()
 		case session.Idle:
 			tray.SetIdle()
 			tray.PlayStopSound()
@@ -124,10 +136,22 @@ func main() {
 	defer cancel()
 
 	// Hotkey (RCtrl toggle)
+	var hotkeyErr error
 	toggleCh, err := hotkey.Start(ctx)
 	if err != nil {
+		hotkeyErr = err
 		log.Printf("hotkey error: %v", err)
-		tray.ShowNotification("typed", "핫키 등록 실패: "+err.Error())
+	}
+
+	handleToggleError := func(err error) {
+		if err == nil {
+			return
+		}
+		log.Printf("[toggle error] %v", err)
+		if errors.Is(err, session.ErrBusy) {
+			return
+		}
+		tray.ShowNotification("typed", "녹음 전환 실패: "+err.Error())
 	}
 
 	// Listen for toggle events
@@ -135,10 +159,7 @@ func main() {
 		go func() {
 			for range toggleCh {
 				log.Println("[hotkey] RCtrl toggle")
-				if err := mgr.Toggle(ctx); err != nil {
-					log.Printf("[toggle error] %v", err)
-					tray.ShowNotification("typed", "녹음 전환 실패: "+err.Error())
-				}
+				handleToggleError(mgr.Toggle(ctx))
 			}
 		}()
 	}
@@ -147,17 +168,23 @@ func main() {
 	tray.Run(tray.Config{
 		OnToggle: func() {
 			log.Println("[tray] toggle clicked")
-			if err := mgr.Toggle(ctx); err != nil {
-				log.Printf("[toggle error] %v", err)
-				tray.ShowNotification("typed", "녹음 전환 실패: "+err.Error())
-			}
+			handleToggleError(mgr.Toggle(ctx))
 		},
 		OnQuit: func() {
 			log.Println("[tray] quit clicked")
-			mgr.Shutdown()
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), shutdownTimeout)
+			defer shutdownCancel()
+			if err := mgr.Shutdown(shutdownCtx); err != nil {
+				log.Printf("[shutdown error] %v", err)
+			}
 			cancel()
 		},
 		OnReady: func() {
+			if hotkeyErr != nil {
+				tray.SetHotkeyUnavailable()
+				tray.ShowNotification("typed", "핫키 등록 실패: 트레이 메뉴만 사용할 수 있습니다.")
+				return
+			}
 			tray.ShowNotification("typed 실행 중", "오른쪽 Ctrl을 눌러 음성 인식을 시작하세요.")
 		},
 	})

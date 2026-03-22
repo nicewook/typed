@@ -28,3 +28,21 @@ func TestDebouncer_AfterCooldown(t *testing.T) {
 		t.Error("expected call after cooldown to be allowed")
 	}
 }
+
+func TestShouldToggleEvent_RCtrlKeyUp(t *testing.T) {
+	if !shouldToggleEvent(wmKeyup, vkRControl) {
+		t.Fatal("expected right control keyup to trigger toggle")
+	}
+}
+
+func TestShouldToggleEvent_KeyDownIgnored(t *testing.T) {
+	if shouldToggleEvent(wmKeydown, vkRControl) {
+		t.Fatal("expected keydown to be ignored")
+	}
+}
+
+func TestShouldToggleEvent_OtherKeyIgnored(t *testing.T) {
+	if shouldToggleEvent(wmKeyup, 0x41) {
+		t.Fatal("expected non-RCtrl keyup to be ignored")
+	}
+}

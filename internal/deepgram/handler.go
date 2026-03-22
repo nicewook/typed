@@ -19,11 +19,11 @@ type TranscriptRenderer interface {
 // that Handler does not need to override.
 type BaseHandler struct{}
 
-func (b BaseHandler) Open(_ *msginterfaces.OpenResponse) error               { return nil }
-func (b BaseHandler) Metadata(_ *msginterfaces.MetadataResponse) error       { return nil }
+func (b BaseHandler) Open(_ *msginterfaces.OpenResponse) error                   { return nil }
+func (b BaseHandler) Metadata(_ *msginterfaces.MetadataResponse) error           { return nil }
 func (b BaseHandler) SpeechStarted(_ *msginterfaces.SpeechStartedResponse) error { return nil }
 func (b BaseHandler) UtteranceEnd(_ *msginterfaces.UtteranceEndResponse) error   { return nil }
-func (b BaseHandler) UnhandledEvent(_ []byte) error                          { return nil }
+func (b BaseHandler) UnhandledEvent(_ []byte) error                              { return nil }
 
 // Handler implements the Deepgram LiveMessageCallback interface.
 // It routes transcription results to a TranscriptRenderer and logs
@@ -33,8 +33,8 @@ type Handler struct {
 	renderer  TranscriptRenderer
 	errWriter io.Writer
 	done      chan struct{}
-	closeOnce sync.Once // prevents double-close panic on done channel
-	OnError   func()    // optional: called on Deepgram error for session cancellation
+	closeOnce sync.Once   // prevents double-close panic on done channel
+	OnError   func(error) // optional: called on Deepgram error for session cancellation
 }
 
 // NewHandler creates a Handler that routes transcription results to the renderer.
@@ -49,6 +49,9 @@ func NewHandler(renderer TranscriptRenderer, errWriter io.Writer) *Handler {
 
 // Message handles a transcription result from Deepgram.
 func (h *Handler) Message(mr *msginterfaces.MessageResponse) error {
+	if h.renderer == nil {
+		return nil
+	}
 	if len(mr.Channel.Alternatives) == 0 {
 		return nil
 	}
@@ -69,7 +72,7 @@ func (h *Handler) Message(mr *msginterfaces.MessageResponse) error {
 func (h *Handler) Error(er *msginterfaces.ErrorResponse) error {
 	fmt.Fprintf(h.errWriter, "[error] Deepgram: %s\n", er.ErrMsg)
 	if h.OnError != nil {
-		h.OnError()
+		h.OnError(fmt.Errorf("deepgram: %s", er.ErrMsg))
 	}
 	return nil
 }

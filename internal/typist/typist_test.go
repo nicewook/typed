@@ -1,6 +1,7 @@
 package typist
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/nicewook/typed/internal/deepgram"
@@ -11,7 +12,10 @@ var _ deepgram.TranscriptRenderer = (*Typist)(nil)
 
 // recorder records all typing operations for test verification.
 type recorder struct {
-	ops []op
+	ops           []op
+	failType      bool
+	failBackspace bool
+	desyncNotices int
 }
 
 type op struct {
@@ -21,18 +25,30 @@ type op struct {
 }
 
 func (r *recorder) typeText(text string) error {
+	if r.failType {
+		r.failType = false
+		return errors.New("type failed")
+	}
 	r.ops = append(r.ops, op{kind: "type", text: text})
 	return nil
 }
 
 func (r *recorder) sendBackspaces(n int) error {
+	if r.failBackspace {
+		r.failBackspace = false
+		return errors.New("backspace failed")
+	}
 	r.ops = append(r.ops, op{kind: "backspace", n: n})
 	return nil
 }
 
+func (r *recorder) onDesync(error) {
+	r.desyncNotices++
+}
+
 func TestTypist_RenderInterim_FirstCall(t *testing.T) {
 	rec := &recorder{}
-	typ := New(rec.typeText, rec.sendBackspaces)
+	typ := New(rec.typeText, rec.sendBackspaces, rec.onDesync)
 
 	typ.RenderInterim("안녕")
 
@@ -46,10 +62,10 @@ func TestTypist_RenderInterim_FirstCall(t *testing.T) {
 
 func TestTypist_RenderInterim_ReplacePrevious(t *testing.T) {
 	rec := &recorder{}
-	typ := New(rec.typeText, rec.sendBackspaces)
+	typ := New(rec.typeText, rec.sendBackspaces, rec.onDesync)
 
 	typ.RenderInterim("안녕") // 2 runes
-	rec.ops = nil             // reset for second call
+	rec.ops = nil           // reset for second call
 
 	typ.RenderInterim("안녕하세요") // replace: 2 backspaces + type "안녕하세요"
 
@@ -66,7 +82,7 @@ func TestTypist_RenderInterim_ReplacePrevious(t *testing.T) {
 
 func TestTypist_RenderFinal_AfterInterim(t *testing.T) {
 	rec := &recorder{}
-	typ := New(rec.typeText, rec.sendBackspaces)
+	typ := New(rec.typeText, rec.sendBackspaces, rec.onDesync)
 
 	typ.RenderInterim("안녕") // 2 runes
 	rec.ops = nil
@@ -86,7 +102,7 @@ func TestTypist_RenderFinal_AfterInterim(t *testing.T) {
 
 func TestTypist_RenderFinal_ResetsInterimLen(t *testing.T) {
 	rec := &recorder{}
-	typ := New(rec.typeText, rec.sendBackspaces)
+	typ := New(rec.typeText, rec.sendBackspaces, rec.onDesync)
 
 	typ.RenderInterim("abc")
 	typ.RenderFinal("abcdef")
@@ -104,7 +120,7 @@ func TestTypist_RenderFinal_ResetsInterimLen(t *testing.T) {
 
 func TestTypist_RenderFinal_NoInterimBefore(t *testing.T) {
 	rec := &recorder{}
-	typ := New(rec.typeText, rec.sendBackspaces)
+	typ := New(rec.typeText, rec.sendBackspaces, rec.onDesync)
 
 	typ.RenderFinal("직접 확정")
 
@@ -119,7 +135,7 @@ func TestTypist_RenderFinal_NoInterimBefore(t *testing.T) {
 
 func TestTypist_RenderInterim_EmptyText(t *testing.T) {
 	rec := &recorder{}
-	typ := New(rec.typeText, rec.sendBackspaces)
+	typ := New(rec.typeText, rec.sendBackspaces, rec.onDesync)
 
 	typ.RenderInterim("abc") // 3 runes
 	rec.ops = nil
@@ -130,5 +146,60 @@ func TestTypist_RenderInterim_EmptyText(t *testing.T) {
 	}
 	if rec.ops[0].kind != "backspace" || rec.ops[0].n != 3 {
 		t.Errorf("expected 3 backspaces, got %+v", rec.ops[0])
+	}
+}
+
+func TestTypist_BackspaceFailure_EntersSafeModeUntilFinal(t *testing.T) {
+	rec := &recorder{}
+	typ := New(rec.typeText, rec.sendBackspaces, rec.onDesync)
+
+	typ.RenderInterim("abc")
+	rec.ops = nil
+	rec.failBackspace = true
+
+	typ.RenderInterim("def")
+	if !typ.desynced {
+		t.Fatal("expected typist to enter desynced mode")
+	}
+	if rec.desyncNotices != 1 {
+		t.Fatalf("expected 1 desync notice, got %d", rec.desyncNotices)
+	}
+	if len(rec.ops) != 0 {
+		t.Fatalf("expected no further ops after failed backspace, got %+v", rec.ops)
+	}
+
+	typ.RenderInterim("ignored")
+	if len(rec.ops) != 0 {
+		t.Fatalf("expected interim to be ignored while desynced, got %+v", rec.ops)
+	}
+
+	typ.RenderFinal("final")
+	if typ.desynced {
+		t.Fatal("expected final render to recover from desync")
+	}
+	if len(rec.ops) != 1 || rec.ops[0].kind != "type" || rec.ops[0].text != "final" {
+		t.Fatalf("expected append-only final type, got %+v", rec.ops)
+	}
+}
+
+func TestTypist_TypeFailure_EntersSafeModeAndRecoversOnFinal(t *testing.T) {
+	rec := &recorder{failType: true}
+	typ := New(rec.typeText, rec.sendBackspaces, rec.onDesync)
+
+	typ.RenderInterim("abc")
+	if !typ.desynced {
+		t.Fatal("expected desynced mode after type failure")
+	}
+	if rec.desyncNotices != 1 {
+		t.Fatalf("expected 1 desync notice, got %d", rec.desyncNotices)
+	}
+
+	rec.ops = nil
+	typ.RenderFinal("done")
+	if typ.desynced {
+		t.Fatal("expected final render to clear desynced mode")
+	}
+	if len(rec.ops) != 1 || rec.ops[0].kind != "type" || rec.ops[0].text != "done" {
+		t.Fatalf("expected final append, got %+v", rec.ops)
 	}
 }

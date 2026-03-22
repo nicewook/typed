@@ -87,3 +87,21 @@ func TestBuildBackspaceInputs_Zero(t *testing.T) {
 		t.Fatalf("expected 0 inputs for 0 backspaces, got %d", len(inputs))
 	}
 }
+
+func TestSendInputsWithCall_PartialSendFails(t *testing.T) {
+	err := sendInputsWithCall(make([]input, 2), func(inputs []input) (uintptr, error) {
+		return 1, nil
+	})
+	if err == nil {
+		t.Fatal("expected error for partial SendInput result")
+	}
+}
+
+func TestSendInputsWithCall_FullSendSucceeds(t *testing.T) {
+	err := sendInputsWithCall(make([]input, 2), func(inputs []input) (uintptr, error) {
+		return uintptr(len(inputs)), nil
+	})
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+}

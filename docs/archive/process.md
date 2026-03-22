@@ -1,3 +1,5 @@
+> Historical document. This file records an earlier implementation snapshot and is superseded by [README.md](../../README.md) and [context.md](../../context.md).
+
 # 구현 진행 상황
 
 ## 완료된 작업

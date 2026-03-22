@@ -3,10 +3,17 @@ package session
 import (
 	"context"
 	"errors"
+	"io"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nicewook/typed/internal/deepgram"
 )
+
+type assertErr string
+
+func (e assertErr) Error() string { return string(e) }
 
 func TestNewManager_InitialState(t *testing.T) {
 	var stateChanges []State
@@ -85,11 +92,16 @@ func TestManager_Toggle_RecordingToIdle(t *testing.T) {
 		mu.Unlock()
 	}, nil)
 
+	stopped := make(chan struct{})
 	m.startSession = func(ctx context.Context) error {
-		<-ctx.Done()
+		<-stopped
 		return nil
 	}
-	// Use default stopSession which calls m.cancelSession()
+	stopRequested := make(chan struct{}, 1)
+	m.stopSession = func() {
+		stopRequested <- struct{}{}
+		close(stopped)
+	}
 
 	// Start recording
 	ctx := context.Background()
@@ -100,6 +112,12 @@ func TestManager_Toggle_RecordingToIdle(t *testing.T) {
 	err := m.Toggle(ctx)
 	if err != nil {
 		t.Fatalf("unexpected error stopping: %v", err)
+	}
+
+	select {
+	case <-stopRequested:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("expected graceful stop to be requested")
 	}
 
 	time.Sleep(100 * time.Millisecond)
@@ -116,6 +134,77 @@ func TestManager_Toggle_WhileStopping(t *testing.T) {
 	err := m.Toggle(context.Background())
 	if err != ErrBusy {
 		t.Errorf("expected ErrBusy, got %v", err)
+	}
+}
+
+func TestManager_Shutdown_WaitsForSessionDone(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	sessionFinished := make(chan struct{})
+	stopRequested := make(chan struct{}, 1)
+
+	m.startSession = func(ctx context.Context) error {
+		<-sessionFinished
+		return nil
+	}
+	m.stopSession = func() {
+		stopRequested <- struct{}{}
+	}
+
+	if err := m.Toggle(context.Background()); err != nil {
+		t.Fatalf("start toggle failed: %v", err)
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		errCh <- m.Shutdown(ctx)
+	}()
+
+	select {
+	case <-stopRequested:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("expected graceful stop request")
+	}
+
+	select {
+	case err := <-errCh:
+		t.Fatalf("shutdown returned early: %v", err)
+	default:
+	}
+
+	close(sessionFinished)
+
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("expected nil shutdown error, got %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("shutdown did not return after session completion")
+	}
+}
+
+func TestManager_Shutdown_TimeoutAbortsSession(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	m.state = Recording
+	m.sessionDone = make(chan struct{})
+	stopRequested := 0
+	aborted := 0
+	m.stopSession = func() { stopRequested++ }
+	m.abortSession = func() { aborted++ }
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	err := m.Shutdown(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected deadline exceeded, got %v", err)
+	}
+	if stopRequested != 1 {
+		t.Fatalf("expected 1 graceful stop request, got %d", stopRequested)
+	}
+	if aborted != 1 {
+		t.Fatalf("expected 1 abort request, got %d", aborted)
 	}
 }
 
@@ -139,6 +228,58 @@ func (m *mockWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+type fakeCapture struct {
+	streamFn func(ctx context.Context, audioCh chan<- []byte) error
+}
+
+func (f *fakeCapture) StreamTo(ctx context.Context, audioCh chan<- []byte) error {
+	return f.streamFn(ctx, audioCh)
+}
+
+func (f *fakeCapture) DroppedFrames() int64 { return 0 }
+func (f *fakeCapture) Close()               {}
+
+type fakeLiveSession struct {
+	connectOK  bool
+	writeFn    func([]byte) (int, error)
+	finalizeFn func() error
+	finishFn   func()
+	done       chan struct{}
+}
+
+func (f *fakeLiveSession) Connect() bool {
+	return f.connectOK
+}
+
+func (f *fakeLiveSession) Write(p []byte) (int, error) {
+	if f.writeFn != nil {
+		return f.writeFn(p)
+	}
+	return len(p), nil
+}
+
+func (f *fakeLiveSession) Finalize() error {
+	if f.finalizeFn != nil {
+		return f.finalizeFn()
+	}
+	return nil
+}
+
+func (f *fakeLiveSession) Finish() {
+	if f.finishFn != nil {
+		f.finishFn()
+	}
+}
+
+func (f *fakeLiveSession) Done() <-chan struct{} {
+	if f.done == nil {
+		ch := make(chan struct{})
+		close(ch)
+		return ch
+	}
+	return f.done
+}
+
 func TestDrainToWriter_WritesAllChunks(t *testing.T) {
 	w := &mockWriter{}
 	ch := make(chan []byte, 3)
@@ -147,7 +288,7 @@ func TestDrainToWriter_WritesAllChunks(t *testing.T) {
 	ch <- []byte("chunk3")
 	close(ch)
 
-	err := drainToWriter(context.Background(), ch, w)
+	err := drainToWriter(ch, w)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -158,15 +299,94 @@ func TestDrainToWriter_WritesAllChunks(t *testing.T) {
 	}
 }
 
-func TestDrainToWriter_ContextCancel(t *testing.T) {
-	w := &mockWriter{}
-	ch := make(chan []byte)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+func TestDefaultStartSession_WriteFailureUnwindsCapture(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	writeErr := errors.New("write failed")
 
-	err := drainToWriter(ctx, ch, w)
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("expected context.Canceled, got %v", err)
+	m.newCapture = func() (captureDevice, error) {
+		return &fakeCapture{
+			streamFn: func(ctx context.Context, audioCh chan<- []byte) error {
+				select {
+				case audioCh <- []byte("chunk"):
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				<-ctx.Done()
+				return ctx.Err()
+			},
+		}, nil
+	}
+
+	m.newLiveSession = func(ctx context.Context, renderer deepgram.TranscriptRenderer, errWriter io.Writer, onError func(error)) (liveSession, error) {
+		return &fakeLiveSession{
+			connectOK: true,
+			writeFn: func([]byte) (int, error) {
+				return 0, writeErr
+			},
+		}, nil
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- m.defaultStartSession(context.Background())
+	}()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, writeErr) {
+			t.Fatalf("expected write error, got %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("defaultStartSession did not return after websocket write failure")
+	}
+}
+
+func TestManager_ImmediateStop_StillFinalizesGracefully(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	startGate := make(chan struct{})
+	finalizeCalled := make(chan struct{}, 1)
+
+	m.newCapture = func() (captureDevice, error) {
+		return &fakeCapture{
+			streamFn: func(ctx context.Context, audioCh chan<- []byte) error {
+				<-ctx.Done()
+				return ctx.Err()
+			},
+		}, nil
+	}
+
+	m.newLiveSession = func(ctx context.Context, renderer deepgram.TranscriptRenderer, errWriter io.Writer, onError func(error)) (liveSession, error) {
+		done := make(chan struct{})
+		close(done)
+		return &fakeLiveSession{
+			connectOK: true,
+			finalizeFn: func() error {
+				finalizeCalled <- struct{}{}
+				return nil
+			},
+			done: done,
+		}, nil
+	}
+
+	defaultStart := m.defaultStartSession
+	m.startSession = func(ctx context.Context) error {
+		<-startGate
+		return defaultStart(ctx)
+	}
+
+	if err := m.Toggle(context.Background()); err != nil {
+		t.Fatalf("start toggle failed: %v", err)
+	}
+	if err := m.Toggle(context.Background()); err != nil {
+		t.Fatalf("stop toggle failed: %v", err)
+	}
+
+	close(startGate)
+
+	select {
+	case <-finalizeCalled:
+	case <-time.After(time.Second):
+		t.Fatal("expected immediate stop to retain graceful finalize")
 	}
 }
 

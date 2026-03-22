@@ -22,6 +22,7 @@ var (
 const (
 	whKeyboardLL = 13
 	wmKeydown    = 0x0100
+	wmKeyup      = 0x0101
 	wmQuit       = 0x0012
 	vkRControl   = 0xA3
 )
@@ -72,13 +73,17 @@ var (
 	deb      *debouncer
 )
 
+func shouldToggleEvent(message uint32, vkCode uint32) bool {
+	return message == wmKeyup && vkCode == vkRControl
+}
+
 // hookCallback is the LowLevelKeyboardProc callback.
 // lParam is a kernel-provided pointer to KBDLLHOOKSTRUCT, valid for the callback duration.
 func hookCallback(nCode int32, wParam uintptr, lParam uintptr) uintptr {
-	if nCode >= 0 && wParam == wmKeydown {
+	if nCode >= 0 {
 		// lParam→unsafe.Pointer is safe: OS guarantees validity for callback lifetime.
 		kb := (*kbdllHookStruct)(unsafe.Pointer(lParam))
-		if kb.vkCode == vkRControl {
+		if shouldToggleEvent(uint32(wParam), kb.vkCode) {
 			if deb.allow() {
 				select {
 				case toggleCh <- struct{}{}:
