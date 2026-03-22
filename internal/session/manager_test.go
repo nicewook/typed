@@ -239,6 +239,15 @@ func (f *fakeCapture) StreamTo(ctx context.Context, audioCh chan<- []byte) error
 func (f *fakeCapture) DroppedFrames() int64 { return 0 }
 func (f *fakeCapture) Close()               {}
 
+type fakeLevelCapture struct {
+	fakeCapture
+	levelCallback func(float64)
+}
+
+func (f *fakeLevelCapture) SetLevelCallback(onLevel func(float64)) {
+	f.levelCallback = onLevel
+}
+
 type fakeLiveSession struct {
 	connectOK  bool
 	writeFn    func([]byte) (int, error)
@@ -338,6 +347,41 @@ func TestDefaultStartSession_WriteFailureUnwindsCapture(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("defaultStartSession did not return after websocket write failure")
+	}
+}
+
+func TestDefaultStartSession_InstallsLevelCallbackWhenCaptureSupportsIt(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	levelCalls := 0
+	capture := &fakeLevelCapture{}
+	capture.streamFn = func(ctx context.Context, audioCh chan<- []byte) error {
+		if capture.levelCallback == nil {
+			return assertErr("expected level callback before stream start")
+		}
+		capture.levelCallback(0.42)
+		return nil
+	}
+
+	m.SetLevelCallback(func(level float64) {
+		levelCalls++
+	})
+	m.newCapture = func() (captureDevice, error) {
+		return capture, nil
+	}
+	m.newLiveSession = func(ctx context.Context, renderer deepgram.TranscriptRenderer, errWriter io.Writer, onError func(error)) (liveSession, error) {
+		done := make(chan struct{})
+		close(done)
+		return &fakeLiveSession{
+			connectOK: true,
+			done:      done,
+		}, nil
+	}
+
+	if err := m.defaultStartSession(context.Background()); err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if levelCalls != 1 {
+		t.Fatalf("expected installed level callback to be used once, got %d", levelCalls)
 	}
 }
 

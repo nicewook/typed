@@ -47,6 +47,7 @@ type Manager struct {
 	state         State
 	renderer      deepgram.TranscriptRenderer
 	onStateChange func(State)
+	levelCallback func(float64)
 	onError       func(error)   // called when session ends with error (for user notification)
 	sessionDone   chan struct{} // closed when the session goroutine exits
 	sessionCancel context.CancelFunc
@@ -85,8 +86,21 @@ func (m *Manager) State() State {
 	return m.state
 }
 
+// SetLevelCallback installs an optional best-effort capture level callback.
+func (m *Manager) SetLevelCallback(onLevel func(float64)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.levelCallback = onLevel
+}
+
 func (m *Manager) setState(s State) {
 	m.state = s
+}
+
+func (m *Manager) currentLevelCallback() func(float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.levelCallback
 }
 
 func (m *Manager) stateCallback(s State) func() {
@@ -335,6 +349,9 @@ func (m *Manager) defaultStartSession(ctx context.Context) error {
 		return fmt.Errorf("audio capture: %w", err)
 	}
 	defer mic.Close()
+	if capture, ok := mic.(levelCallbackCapture); ok {
+		capture.SetLevelCallback(m.currentLevelCallback())
+	}
 
 	g := new(errgroup.Group)
 
@@ -391,6 +408,10 @@ type captureDevice interface {
 	StreamTo(ctx context.Context, audioCh chan<- []byte) error
 	DroppedFrames() int64
 	Close()
+}
+
+type levelCallbackCapture interface {
+	SetLevelCallback(func(float64))
 }
 
 type liveSession interface {

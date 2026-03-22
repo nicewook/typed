@@ -3,6 +3,7 @@ package audio
 import (
 	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 
 	"github.com/gen2brain/malgo"
@@ -17,6 +18,8 @@ const (
 type Capture struct {
 	ctx           *malgo.AllocatedContext
 	droppedFrames atomic.Int64
+	levelMu       sync.RWMutex
+	onLevel       func(float64)
 }
 
 // NewCapture initializes a malgo context.
@@ -31,6 +34,13 @@ func NewCapture() (*Capture, error) {
 // DroppedFrames returns the number of audio frames dropped due to channel backpressure.
 func (c *Capture) DroppedFrames() int64 {
 	return c.droppedFrames.Load()
+}
+
+// SetLevelCallback registers a best-effort callback for normalized capture levels.
+func (c *Capture) SetLevelCallback(onLevel func(float64)) {
+	c.levelMu.Lock()
+	c.onLevel = onLevel
+	c.levelMu.Unlock()
 }
 
 // trySend attempts a non-blocking send of a copy of data to ch.
@@ -67,7 +77,7 @@ func (c *Capture) StreamTo(ctx context.Context, audioCh chan<- []byte) error {
 	deviceConfig.Periods = 3
 
 	onRecvFrames := func(_, pSample []byte, framecount uint32) {
-		trySend(audioCh, pSample, &c.droppedFrames)
+		c.handleRecvFrames(audioCh, pSample)
 	}
 
 	deviceCallbacks := malgo.DeviceCallbacks{
@@ -96,6 +106,22 @@ func (c *Capture) StreamTo(ctx context.Context, audioCh chan<- []byte) error {
 	device.Stop()
 	device.Uninit()
 	return ctx.Err()
+}
+
+func (c *Capture) handleRecvFrames(audioCh chan<- []byte, pSample []byte) {
+	trySend(audioCh, pSample, &c.droppedFrames)
+
+	// This callback runs synchronously on the capture callback path.
+	// Keep it trivial and non-blocking; do not add goroutine fanout here.
+	if onLevel := c.levelCallback(); onLevel != nil {
+		onLevel(LevelFromPCM16(pSample))
+	}
+}
+
+func (c *Capture) levelCallback() func(float64) {
+	c.levelMu.RLock()
+	defer c.levelMu.RUnlock()
+	return c.onLevel
 }
 
 // Close frees the malgo context.
