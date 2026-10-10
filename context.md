@@ -23,6 +23,9 @@ internal/
     tray.go             energye/systray 트레이 아이콘 + 메뉴 + 알림
     sounds.go           녹음 시작/정지 사운드 재생
   typist/typist.go      TranscriptRenderer 구현, 안전 모드 포함
+  capsule/              캡슐 이퀄라이저 마크 그리기 (표시창 프레임, 트레이 아이콘, ICO 인코딩)
+  overlay/              녹음 중 화면 하단 표시창. per-pixel alpha layered window(UpdateLayeredWindow)에 capsule 프레임을 33ms마다 렌더
+cmd/genicons/           트레이 아이콘 재생성: go run ./cmd/genicons (-preview로 확대 미리보기 PNG)
 ```
 
 ## 패키지 의존 방향

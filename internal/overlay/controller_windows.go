@@ -4,20 +4,23 @@ package overlay
 
 import (
 	"fmt"
-	"math"
+	"image"
 	"runtime"
 	"sync"
 	"sync/atomic"
 	"unsafe"
 
+	"github.com/nicewook/typed/internal/capsule"
 	"golang.org/x/sys/windows"
 )
 
+// The overlay is a per-pixel-alpha layered window: each tick renders the
+// capsule into a 32-bit DIB and hands it to UpdateLayeredWindow, so the pill
+// gets smooth edges and a soft shadow over any background.
 const (
-	overlayWidth       = 256
-	overlayHeight      = 72
-	overlayCorner      = 28
-	overlayBottomInset = 56
+	overlayWidth       = 188
+	overlayHeight      = 76
+	overlayBottomInset = 52
 	overlayTimerID     = 1
 	overlayTimerMS     = 33
 
@@ -26,7 +29,6 @@ const (
 
 	wmDestroy       = 0x0002
 	wmClose         = 0x0010
-	wmPaint         = 0x000F
 	wmTimer         = 0x0113
 	wmMouseActivate = 0x0021
 	wmNCHitTest     = 0x0084
@@ -44,45 +46,43 @@ const (
 
 	swHide           = 0
 	swShowNoActivate = 4
-	swpNoSize        = 0x0001
 	swpNoActivate    = 0x0010
 	swpShowWindow    = 0x0040
-	lwaAlpha         = 0x0002
 	maNoActivate     = 3
-	nullPen          = 8
+
+	ulwAlpha    = 0x00000002
+	acSrcOver   = 0x00
+	acSrcAlpha  = 0x01
+	dibRGBColor = 0
 )
 
 var (
-	overlayUser32               = windows.NewLazySystemDLL("user32.dll")
-	overlayGDI32                = windows.NewLazySystemDLL("gdi32.dll")
-	overlayKernel32             = windows.NewLazySystemDLL("kernel32.dll")
-	pRegisterClassExW           = overlayUser32.NewProc("RegisterClassExW")
-	pCreateWindowExW            = overlayUser32.NewProc("CreateWindowExW")
-	pDefWindowProcW             = overlayUser32.NewProc("DefWindowProcW")
-	pDestroyWindow              = overlayUser32.NewProc("DestroyWindow")
-	pDispatchMessageW           = overlayUser32.NewProc("DispatchMessageW")
-	pGetModuleHandleW           = overlayKernel32.NewProc("GetModuleHandleW")
-	pGetMessageW                = overlayUser32.NewProc("GetMessageW")
-	pGetSystemMetrics           = overlayUser32.NewProc("GetSystemMetrics")
-	pInvalidateRect             = overlayUser32.NewProc("InvalidateRect")
-	pPostMessageW               = overlayUser32.NewProc("PostMessageW")
-	pPostQuitMessage            = overlayUser32.NewProc("PostQuitMessage")
-	pSetLayeredWindowAttributes = overlayUser32.NewProc("SetLayeredWindowAttributes")
-	pSetTimer                   = overlayUser32.NewProc("SetTimer")
-	pKillTimer                  = overlayUser32.NewProc("KillTimer")
-	pSetWindowPos               = overlayUser32.NewProc("SetWindowPos")
-	pSetWindowRgn               = overlayUser32.NewProc("SetWindowRgn")
-	pShowWindow                 = overlayUser32.NewProc("ShowWindow")
-	pTranslateMessage           = overlayUser32.NewProc("TranslateMessage")
+	overlayUser32     = windows.NewLazySystemDLL("user32.dll")
+	overlayGDI32      = windows.NewLazySystemDLL("gdi32.dll")
+	overlayKernel32   = windows.NewLazySystemDLL("kernel32.dll")
+	pRegisterClassExW = overlayUser32.NewProc("RegisterClassExW")
+	pCreateWindowExW  = overlayUser32.NewProc("CreateWindowExW")
+	pDefWindowProcW   = overlayUser32.NewProc("DefWindowProcW")
+	pDestroyWindow    = overlayUser32.NewProc("DestroyWindow")
+	pDispatchMessageW = overlayUser32.NewProc("DispatchMessageW")
+	pGetModuleHandleW = overlayKernel32.NewProc("GetModuleHandleW")
+	pGetMessageW      = overlayUser32.NewProc("GetMessageW")
+	pGetSystemMetrics = overlayUser32.NewProc("GetSystemMetrics")
+	pPostMessageW     = overlayUser32.NewProc("PostMessageW")
+	pPostQuitMessage  = overlayUser32.NewProc("PostQuitMessage")
+	pSetTimer         = overlayUser32.NewProc("SetTimer")
+	pKillTimer        = overlayUser32.NewProc("KillTimer")
+	pSetWindowPos     = overlayUser32.NewProc("SetWindowPos")
+	pShowWindow       = overlayUser32.NewProc("ShowWindow")
+	pTranslateMessage = overlayUser32.NewProc("TranslateMessage")
+	pGetDC            = overlayUser32.NewProc("GetDC")
+	pReleaseDC        = overlayUser32.NewProc("ReleaseDC")
+	pUpdateLayered    = overlayUser32.NewProc("UpdateLayeredWindow")
 
-	pBeginPaint         = overlayUser32.NewProc("BeginPaint")
-	pEndPaint           = overlayUser32.NewProc("EndPaint")
-	pCreateSolidBrush   = overlayGDI32.NewProc("CreateSolidBrush")
-	pCreateRoundRectRgn = overlayGDI32.NewProc("CreateRoundRectRgn")
+	pCreateCompatibleDC = overlayGDI32.NewProc("CreateCompatibleDC")
+	pCreateDIBSection   = overlayGDI32.NewProc("CreateDIBSection")
+	pDeleteDC           = overlayGDI32.NewProc("DeleteDC")
 	pDeleteObject       = overlayGDI32.NewProc("DeleteObject")
-	pEllipse            = overlayGDI32.NewProc("Ellipse")
-	pGetStockObject     = overlayGDI32.NewProc("GetStockObject")
-	pRoundRect          = overlayGDI32.NewProc("RoundRect")
 	pSelectObject       = overlayGDI32.NewProc("SelectObject")
 
 	overlayClassOnce sync.Once
@@ -97,6 +97,11 @@ type overlayPoint struct {
 	Y int32
 }
 
+type overlaySize struct {
+	CX int32
+	CY int32
+}
+
 type overlayMsg struct {
 	HWnd    uintptr
 	Message uint32
@@ -104,22 +109,6 @@ type overlayMsg struct {
 	LParam  uintptr
 	Time    uint32
 	Pt      overlayPoint
-}
-
-type overlayRect struct {
-	Left   int32
-	Top    int32
-	Right  int32
-	Bottom int32
-}
-
-type overlayPaintStruct struct {
-	Hdc         uintptr
-	Erase       int32
-	Paint       overlayRect
-	Restore     int32
-	IncUpdate   int32
-	RGBReserved [32]byte
 }
 
 type overlayWndClassEx struct {
@@ -137,6 +126,36 @@ type overlayWndClassEx struct {
 	IconSm     uintptr
 }
 
+type bitmapInfoHeader struct {
+	Size          uint32
+	Width         int32
+	Height        int32
+	Planes        uint16
+	BitCount      uint16
+	Compression   uint32
+	SizeImage     uint32
+	XPelsPerMeter int32
+	YPelsPerMeter int32
+	ClrUsed       uint32
+	ClrImportant  uint32
+}
+
+type blendFunction struct {
+	BlendOp             byte
+	BlendFlags          byte
+	SourceConstantAlpha byte
+	AlphaFormat         byte
+}
+
+// surface is the offscreen DIB the overlay paints into.
+type surface struct {
+	dc     uintptr
+	bitmap uintptr
+	old    uintptr
+	pixels []byte // BGRA, premultiplied, top-down
+	canvas *image.RGBA
+}
+
 type windowsController struct {
 	hwnd    atomic.Uintptr
 	closed  atomic.Bool
@@ -144,13 +163,13 @@ type windowsController struct {
 	stateMu sync.Mutex
 	state   controllerState
 	frame   frameState
+	surf    *surface
 }
 
 func NewController() (Controller, error) {
 	c := &windowsController{
 		done:  make(chan struct{}),
-		state: newControllerState(defaultDotCount),
-		frame: frameState{DotOffsets: make([]float64, defaultDotCount)},
+		state: newControllerState(),
 	}
 
 	initErr := make(chan error, 1)
@@ -228,13 +247,20 @@ func (c *windowsController) run(initErr chan<- error) {
 		return
 	}
 
+	surf, err := newSurface(overlayWidth, overlayHeight)
+	if err != nil {
+		pDestroyWindow.Call(hwnd)
+		initErr <- err
+		return
+	}
+	c.surf = surf
+	defer surf.release()
+
 	c.hwnd.Store(hwnd)
 	overlayRegistry.Store(hwnd, c)
 	defer overlayRegistry.Delete(hwnd)
 
-	applyOverlayShape(hwnd)
 	positionOverlayWindow(hwnd, false)
-	pSetLayeredWindowAttributes.Call(hwnd, 0, 236, lwaAlpha)
 	pSetTimer.Call(hwnd, overlayTimerID, overlayTimerMS, 0)
 
 	initErr <- nil
@@ -257,13 +283,13 @@ func (c *windowsController) run(initErr chan<- error) {
 func (c *windowsController) handleMessage(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
 	case wmOverlayShow:
-		positionOverlayWindow(hwnd, true)
+		positionOverlayWindow(hwnd, false)
 		c.stateMu.Lock()
 		c.state.Show()
 		c.frame = c.state.Step()
 		c.stateMu.Unlock()
+		c.render(hwnd)
 		pShowWindow.Call(hwnd, swShowNoActivate)
-		pInvalidateRect.Call(hwnd, 0, 0)
 		return 0
 	case wmOverlayHide:
 		c.stateMu.Lock()
@@ -278,11 +304,8 @@ func (c *windowsController) handleMessage(hwnd uintptr, msg uint32, wParam, lPar
 		visible := c.frame.Visible
 		c.stateMu.Unlock()
 		if visible {
-			pInvalidateRect.Call(hwnd, 0, 0)
+			c.render(hwnd)
 		}
-		return 0
-	case wmPaint:
-		c.paint(hwnd)
 		return 0
 	case wmNCHitTest:
 		return ^uintptr(0)
@@ -301,68 +324,83 @@ func (c *windowsController) handleMessage(hwnd uintptr, msg uint32, wParam, lPar
 	}
 }
 
-func (c *windowsController) paint(hwnd uintptr) {
-	var ps overlayPaintStruct
-	hdc, _, _ := pBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
-	if hdc == 0 {
+// render draws the current frame and pushes it to the layered window.
+func (c *windowsController) render(hwnd uintptr) {
+	if c.surf == nil {
 		return
 	}
-	defer pEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+	c.stateMu.Lock()
+	frame := c.frame
+	c.stateMu.Unlock()
 
-	shadowBrush, _, _ := pCreateSolidBrush.Call(rgb(19, 27, 41))
-	if shadowBrush == 0 {
-		return
-	}
-	defer pDeleteObject.Call(shadowBrush)
+	capsule.DrawOverlay(c.surf.canvas, capsule.Frame{
+		Level:     frame.Level,
+		Time:      frame.Time,
+		Recording: true,
+	})
+	c.surf.flush()
 
-	backgroundBrush, _, _ := pCreateSolidBrush.Call(rgb(236, 241, 247))
-	if backgroundBrush == 0 {
-		return
-	}
-	defer pDeleteObject.Call(backgroundBrush)
-
-	accentBrush, _, _ := pCreateSolidBrush.Call(rgb(88, 160, 255))
-	if accentBrush == 0 {
-		return
-	}
-	defer pDeleteObject.Call(accentBrush)
-
-	dotBrush, _, _ := pCreateSolidBrush.Call(rgb(39, 58, 86))
-	if dotBrush == 0 {
-		return
-	}
-	defer pDeleteObject.Call(dotBrush)
-
-	nullPenHandle, _, _ := pGetStockObject.Call(nullPen)
-	oldBrush, _, _ := pSelectObject.Call(hdc, backgroundBrush)
-	oldPen, _, _ := pSelectObject.Call(hdc, nullPenHandle)
-	frame := c.snapshot()
-	pSelectObject.Call(hdc, shadowBrush)
-	pRoundRect.Call(hdc, 8, 10, overlayWidth-8, overlayHeight-4, overlayCorner, overlayCorner)
-
-	pSelectObject.Call(hdc, backgroundBrush)
-	pRoundRect.Call(hdc, 0, 0, overlayWidth-12, overlayHeight-10, overlayCorner, overlayCorner)
-
-	pSelectObject.Call(hdc, accentBrush)
-	drawDots(hdc, glowOffsets(frame.DotOffsets))
-
-	pSelectObject.Call(hdc, dotBrush)
-	drawDots(hdc, frame.DotOffsets)
-
-	pSelectObject.Call(hdc, oldBrush)
-	pSelectObject.Call(hdc, oldPen)
+	screenDC, _, _ := pGetDC.Call(0)
+	defer pReleaseDC.Call(0, screenDC)
+	size := overlaySize{CX: overlayWidth, CY: overlayHeight}
+	src := overlayPoint{}
+	blend := blendFunction{BlendOp: acSrcOver, SourceConstantAlpha: 255, AlphaFormat: acSrcAlpha}
+	pUpdateLayered.Call(
+		hwnd,
+		screenDC,
+		0, // keep the current position
+		uintptr(unsafe.Pointer(&size)),
+		c.surf.dc,
+		uintptr(unsafe.Pointer(&src)),
+		0,
+		uintptr(unsafe.Pointer(&blend)),
+		ulwAlpha,
+	)
 }
 
-func (c *windowsController) snapshot() frameState {
-	c.stateMu.Lock()
-	defer c.stateMu.Unlock()
-
-	offsets := make([]float64, len(c.frame.DotOffsets))
-	copy(offsets, c.frame.DotOffsets)
-	return frameState{
-		Visible:    c.frame.Visible,
-		DotOffsets: offsets,
+func newSurface(width, height int) (*surface, error) {
+	dc, _, err := pCreateCompatibleDC.Call(0)
+	if dc == 0 {
+		return nil, fmt.Errorf("overlay memory DC: %w", err)
 	}
+	header := bitmapInfoHeader{
+		Size:     uint32(unsafe.Sizeof(bitmapInfoHeader{})),
+		Width:    int32(width),
+		Height:   -int32(height), // negative = top-down rows
+		Planes:   1,
+		BitCount: 32,
+	}
+	var bits unsafe.Pointer
+	bitmap, _, err := pCreateDIBSection.Call(dc, uintptr(unsafe.Pointer(&header)), dibRGBColor, uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if bitmap == 0 || bits == nil {
+		pDeleteDC.Call(dc)
+		return nil, fmt.Errorf("overlay DIB section: %w", err)
+	}
+	old, _, _ := pSelectObject.Call(dc, bitmap)
+	return &surface{
+		dc:     dc,
+		bitmap: bitmap,
+		old:    old,
+		pixels: unsafe.Slice((*byte)(bits), width*height*4),
+		canvas: image.NewRGBA(image.Rect(0, 0, width, height)),
+	}, nil
+}
+
+// flush copies the RGBA canvas into the DIB as premultiplied BGRA.
+func (s *surface) flush() {
+	src := s.canvas.Pix
+	for i := 0; i+3 < len(src) && i+3 < len(s.pixels); i += 4 {
+		s.pixels[i] = src[i+2]
+		s.pixels[i+1] = src[i+1]
+		s.pixels[i+2] = src[i]
+		s.pixels[i+3] = src[i+3]
+	}
+}
+
+func (s *surface) release() {
+	pSelectObject.Call(s.dc, s.old)
+	pDeleteObject.Call(s.bitmap)
+	pDeleteDC.Call(s.dc)
 }
 
 func ensureOverlayClass() error {
@@ -395,13 +433,6 @@ func overlayModuleHandle() (uintptr, error) {
 	return handle, nil
 }
 
-func applyOverlayShape(hwnd uintptr) {
-	region, _, _ := pCreateRoundRectRgn.Call(0, 0, overlayWidth+1, overlayHeight+1, overlayCorner, overlayCorner)
-	if region != 0 {
-		pSetWindowRgn.Call(hwnd, region, 1)
-	}
-}
-
 func positionOverlayWindow(hwnd uintptr, show bool) {
 	screenWidth, _, _ := pGetSystemMetrics.Call(smCxscreen)
 	screenHeight, _, _ := pGetSystemMetrics.Call(smCyscreen)
@@ -414,51 +445,10 @@ func positionOverlayWindow(hwnd uintptr, show bool) {
 	pSetWindowPos.Call(hwnd, ^uintptr(0), uintptr(x), uintptr(y), overlayWidth, overlayHeight, flags)
 }
 
-func drawDots(hdc uintptr, offsets []float64) {
-	if len(offsets) == 0 {
-		return
-	}
-
-	const (
-		dotDiameter = 12
-		sideInset   = 30
-	)
-
-	usableWidth := overlayWidth - sideInset*2 - dotDiameter
-	step := float64(usableWidth) / math.Max(float64(len(offsets)-1), 1)
-	baseY := float64(overlayHeight - 22 - dotDiameter)
-
-	for i, offset := range offsets {
-		x := float64(sideInset) + step*float64(i)
-		y := baseY - offset
-		left := int32(math.Round(x))
-		top := int32(math.Round(y))
-		pEllipse.Call(
-			hdc,
-			uintptr(left),
-			uintptr(top),
-			uintptr(left+dotDiameter),
-			uintptr(top+dotDiameter),
-		)
-	}
-}
-
-func glowOffsets(offsets []float64) []float64 {
-	glow := make([]float64, len(offsets))
-	for i, offset := range offsets {
-		glow[i] = offset + 2.5
-	}
-	return glow
-}
-
 func overlayWindowProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	if value, ok := overlayRegistry.Load(hwnd); ok {
 		return value.(*windowsController).handleMessage(hwnd, msg, wParam, lParam)
 	}
 	ret, _, _ := pDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
 	return ret
-}
-
-func rgb(r, g, b byte) uintptr {
-	return uintptr(r) | uintptr(g)<<8 | uintptr(b)<<16
 }

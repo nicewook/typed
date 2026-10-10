@@ -23,23 +23,6 @@ func TestSmoother_SilenceDecaysTowardRest(t *testing.T) {
 	}
 }
 
-func TestSmoother_SpeechRaisesCenterDotsMoreThanEdges(t *testing.T) {
-	s := newSmoother(0.35, 0.18)
-	level := s.Step(0.9)
-	offsets := newDotDisplacer(9).Offsets(level)
-
-	center := offsets[len(offsets)/2]
-	edge := offsets[0]
-	nearCenter := offsets[len(offsets)/2-1]
-
-	if center <= edge {
-		t.Fatalf("expected center dot to move more than edge: center=%f edge=%f", center, edge)
-	}
-	if nearCenter <= edge {
-		t.Fatalf("expected inner dots to move more than edge: nearCenter=%f edge=%f", nearCenter, edge)
-	}
-}
-
 func TestVisualLevel_BoostsQuietSpeech(t *testing.T) {
 	level := visualLevel(0.08)
 	if level <= 0.55 {
@@ -48,7 +31,7 @@ func TestVisualLevel_BoostsQuietSpeech(t *testing.T) {
 }
 
 func TestControllerState_HideKeepsOverlayInvisible(t *testing.T) {
-	state := newControllerState(9)
+	state := newControllerState()
 	state.Show()
 	state.SetLevel(0.8)
 	state.Hide()
@@ -58,24 +41,34 @@ func TestControllerState_HideKeepsOverlayInvisible(t *testing.T) {
 	if frame.Visible {
 		t.Fatalf("expected hidden overlay to stay invisible")
 	}
-	if len(frame.DotOffsets) != 9 {
-		t.Fatalf("expected dot count to be preserved, got %d", len(frame.DotOffsets))
+	if frame.Level != 0 {
+		t.Fatalf("expected hidden frame to carry no level, got %f", frame.Level)
 	}
 }
 
-func TestControllerState_QuietLevelStillMovesDots(t *testing.T) {
-	state := newControllerState(9)
+func TestControllerState_QuietLevelStillShowsMotion(t *testing.T) {
+	state := newControllerState()
 	state.Show()
 	state.SetLevel(0.08)
 
 	frame := state.Step()
-	center := frame.DotOffsets[len(frame.DotOffsets)/2]
-	edge := frame.DotOffsets[0]
 
-	if center <= 8 {
-		t.Fatalf("expected quiet level to produce visible center motion, got %f", center)
+	if !frame.Visible {
+		t.Fatalf("expected visible frame after Show")
 	}
-	if edge <= 4 {
-		t.Fatalf("expected quiet level to produce visible edge motion, got %f", edge)
+	if frame.Level <= 0.3 {
+		t.Fatalf("expected quiet speech to produce a visible level on the first frame, got %f", frame.Level)
+	}
+}
+
+func TestControllerState_ClockAdvancesOnlyWhileVisible(t *testing.T) {
+	state := newControllerState()
+	state.Step()
+	state.Show()
+	first := state.Step().Time
+	second := state.Step().Time
+
+	if first <= 0 || second <= first {
+		t.Fatalf("expected the animation clock to advance while visible, got %f then %f", first, second)
 	}
 }

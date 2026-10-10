@@ -2,7 +2,9 @@ package overlay
 
 import "math"
 
-const defaultDotCount = 9
+// frameStep is the animation clock advance per Step, matching the
+// Windows overlay's 33 ms timer.
+const frameStep = 0.033
 
 // Controller manages the recording overlay lifecycle.
 type Controller interface {
@@ -44,26 +46,23 @@ func (s *smoother) Step(target float64) float64 {
 	return s.value
 }
 
+// frameState is what the window paints on one tick.
 type frameState struct {
-	Visible    bool
-	DotOffsets []float64
+	Visible bool
+	Level   float64 // smoothed visual level in [0,1]
+	Time    float64 // animation clock in seconds
 }
 
 type controllerState struct {
-	visible   bool
-	levels    smoother
-	target    float64
-	displacer dotDisplacer
+	visible bool
+	levels  smoother
+	target  float64
+	clock   float64
 }
 
-type dotDisplacer struct {
-	count int
-}
-
-func newControllerState(dotCount int) controllerState {
+func newControllerState() controllerState {
 	return controllerState{
-		levels:    newSmoother(0.62, 0.24),
-		displacer: newDotDisplacer(dotCount),
+		levels: newSmoother(0.62, 0.24),
 	}
 }
 
@@ -83,39 +82,14 @@ func (s *controllerState) SetLevel(level float64) {
 func (s *controllerState) Step() frameState {
 	next := s.levels.Step(s.target)
 	if !s.visible {
-		return frameState{
-			Visible:    false,
-			DotOffsets: make([]float64, s.displacer.count),
-		}
+		return frameState{}
 	}
+	s.clock += frameStep
 	return frameState{
-		Visible:    true,
-		DotOffsets: s.displacer.Offsets(next),
+		Visible: true,
+		Level:   next,
+		Time:    s.clock,
 	}
-}
-
-func newDotDisplacer(count int) dotDisplacer {
-	if count <= 0 {
-		count = defaultDotCount
-	}
-	return dotDisplacer{count: count}
-}
-
-func (d dotDisplacer) Offsets(level float64) []float64 {
-	level = clampUnit(level)
-	offsets := make([]float64, d.count)
-	center := float64(d.count-1) / 2
-	if center == 0 {
-		center = 1
-	}
-
-	for i := range offsets {
-		distance := math.Abs(float64(i)-center) / center
-		weight := 0.3 + 0.7*math.Pow(1-distance, 1.8)
-		offsets[i] = 3 + level*24*weight
-	}
-
-	return offsets
 }
 
 func visualLevel(level float64) float64 {
