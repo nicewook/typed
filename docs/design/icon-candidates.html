@@ -1,0 +1,435 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>*,*::before,*::after{box-sizing:border-box}body{margin:0}</style>
+<title>typed 아이콘 후보</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&family=IBM+Plex+Sans+KR:wght@400;600&display=swap">
+<style>
+/* Layout: one control bar above an auto-fill grid of candidate cards; each card = live stage + Windows taskbar previews */
+:root {
+  --bg: #f4f6f9;
+  --surface: #ffffff;
+  --stage: #e9edf3;
+  --fg: #161a22;
+  --muted: #5a6372;
+  --line: #dce1e8;
+  --accent: #2f5bff;
+  --accent-fg: #ffffff;
+  --star: #e09b00;
+  --tb-dark: #202020;
+  --tb-dark-fg: #c8c8c8;
+  --tb-light: #f3f3f3;
+  --tb-light-fg: #4a4a4a;
+  --tb-light-line: #d9d9d9;
+  --font-body: "IBM Plex Sans KR", system-ui, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e1015; --surface: #161920; --stage: #1d212a; --fg: #e7eaf0; --muted: #98a1b0;
+    --line: #2a2f39; --accent: #86a0ff; --accent-fg: #0e1015; --star: #ffc53d; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e1015; --surface: #161920; --stage: #1d212a; --fg: #e7eaf0; --muted: #98a1b0;
+  --line: #2a2f39; --accent: #86a0ff; --accent-fg: #0e1015; --star: #ffc53d; color-scheme: dark;
+}
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 15px; line-height: 1.55; }
+.wrap { max-width: 1180px; margin: 0 auto; padding-inline: 20px; padding-block: 28px 48px; }
+h1 { font-size: 26px; font-weight: 600; margin: 0 0 6px; letter-spacing: -0.01em; text-wrap: balance; }
+.lede { margin: 0; color: var(--muted); max-width: 64ch; }
+.controls {
+  display: flex; flex-wrap: wrap; gap: 12px 22px; align-items: center;
+  margin-block: 20px 24px; padding: 12px 14px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+}
+.ctl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ctl-label { font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; padding: 3px; gap: 2px; }
+.seg button { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 999px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); }
+input[type="range"] { width: 130px; accent-color: var(--accent); }
+input[type="range"]:disabled { opacity: 0.4; }
+.meter { width: 84px; height: 6px; border-radius: 3px; background: var(--stage); overflow: hidden; }
+.meter i { display: block; height: 100%; width: 0; background: var(--accent); }
+.picked { margin-left: auto; font-size: 13px; color: var(--muted); }
+.picked b { color: var(--fg); font-family: var(--font-mono); font-weight: 500; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 16px; }
+.card {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+  padding: 14px; display: flex; flex-direction: column; gap: 12px; min-width: 0;
+}
+.card.is-picked { border-color: var(--star); box-shadow: 0 0 0 1px var(--star); }
+.card-head { display: flex; align-items: baseline; gap: 8px; }
+.num { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+.name { font-weight: 600; font-size: 15px; }
+.star {
+  margin-left: auto; border: 1px solid var(--line); background: transparent; color: var(--muted);
+  border-radius: 999px; font: inherit; font-size: 12px; padding: 3px 10px; cursor: pointer;
+}
+.star[aria-pressed="true"] { border-color: var(--star); color: var(--fg); }
+.stage { background: var(--stage); border-radius: 10px; height: 150px; display: grid; place-items: center; }
+.trays { display: grid; gap: 6px; }
+.tray { border-radius: 8px; padding: 7px 10px; display: flex; align-items: center; gap: 10px; }
+.tray.dark { background: var(--tb-dark); color: var(--tb-dark-fg); }
+.tray.light { background: var(--tb-light); color: var(--tb-light-fg); border: 1px solid var(--tb-light-line); }
+.tray span { font-size: 11px; flex: 1; min-width: 0; }
+.tray .icons { display: flex; align-items: center; gap: 8px; }
+.tray .sep { width: 1px; height: 18px; background: currentColor; opacity: 0.25; }
+.desc { font-size: 13px; color: var(--muted); margin: 0; }
+.legend { font-size: 12px; color: var(--muted); margin: 16px 0 0; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 520px) { .wrap { padding-inline: 16px; } .picked { margin-left: 0; width: 100%; } }
+</style>
+
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>typed 아이콘 후보</h1>
+    <p class="lede">녹음 표시용 아이콘 10종입니다. 위쪽 큰 미리보기는 마이크 입력 크기에 반응하는 애니메이션이고, 아래 두 줄은 실제 작업 표시줄 크기(16px, 24px)에서 대기와 녹음 상태가 어떻게 보이는지 보여 줍니다. 마음에 드는 후보에 "고르기"를 누르면 오른쪽 위에 번호가 모입니다.</p>
+  </header>
+
+  <div class="controls" role="group" aria-label="미리보기 설정">
+    <div class="ctl">
+      <span class="ctl-label">상태</span>
+      <div class="seg" id="seg-state">
+        <button type="button" id="st-rec" aria-pressed="true">녹음 중</button>
+        <button type="button" id="st-idle" aria-pressed="false">대기</button>
+      </div>
+    </div>
+    <div class="ctl">
+      <span class="ctl-label">음성 레벨</span>
+      <div class="seg" id="seg-level">
+        <button type="button" id="lv-auto" aria-pressed="true">말하는 흉내</button>
+        <button type="button" id="lv-manual" aria-pressed="false">직접 조절</button>
+      </div>
+      <input type="range" id="lv-slider" min="0" max="100" value="60" aria-label="음성 레벨" disabled>
+      <div class="meter" aria-hidden="true"><i id="lv-meter"></i></div>
+    </div>
+    <div class="picked" id="picked">고른 후보 <b>없음</b></div>
+  </div>
+
+  <div class="grid" id="grid"></div>
+  <p class="legend">작업 표시줄 줄의 아이콘 순서: 대기 16px, 녹음 16px, 대기 24px, 녹음 24px. Windows 배율 100%에서는 16px, 150%에서는 24px로 표시됩니다.</p>
+</div>
+
+<script>
+(() => {
+  const TAU = Math.PI * 2;
+  const GREY = '#8b93a1';
+  const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+
+  function rrect(c, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r);
+    c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r);
+    c.arcTo(x, y, x + w, y, r);
+    c.closePath();
+  }
+  function circ(c, x, y, r) { c.beginPath(); c.arc(x, y, Math.max(0, r), 0, TAU); }
+
+  const designs = [
+    {
+      name: '숨쉬는 구슬',
+      desc: '빛나는 구슬이 목소리 크기만큼 부풀고 주변에 후광이 번집니다. 가장 부드러운 인상입니다.',
+      draw(c, s, t, L, rec) {
+        const m = s / 2;
+        const r = s * (0.24 + (rec ? 0.11 * L + 0.012 * Math.sin(t * 2) : 0));
+        if (rec) {
+          const h = c.createRadialGradient(m, m, r * 0.9, m, m, r * 1.75);
+          h.addColorStop(0, `rgba(124,92,255,${0.12 + 0.4 * L})`);
+          h.addColorStop(1, 'rgba(124,92,255,0)');
+          c.fillStyle = h; circ(c, m, m, r * 1.75); c.fill();
+        }
+        const g = c.createRadialGradient(m - r * 0.35, m - r * 0.4, r * 0.05, m, m, r * 1.1);
+        if (rec) { g.addColorStop(0, '#d9f7ff'); g.addColorStop(0.35, '#2fd1ff'); g.addColorStop(1, '#7b5cff'); }
+        else { g.addColorStop(0, '#eef0f4'); g.addColorStop(0.4, '#aab1bd'); g.addColorStop(1, '#6d7584'); }
+        c.fillStyle = g; circ(c, m, m, r); c.fill();
+      }
+    },
+    {
+      name: '파문',
+      desc: '빨간 녹음점에서 동심원이 퍼져 나갑니다. 말이 클수록 파문이 빠르고 진해집니다.',
+      draw(c, s, t, L, rec) {
+        const m = s / 2;
+        c.lineWidth = Math.max(1, s * 0.035);
+        if (rec) {
+          for (let i = 0; i < 3; i++) {
+            const p = (t * (0.45 + 0.9 * L) + i / 3) % 1;
+            c.strokeStyle = `rgba(255,77,94,${(1 - p) * (0.2 + 0.7 * L)})`;
+            circ(c, m, m, s * (0.13 + 0.33 * p)); c.stroke();
+          }
+        } else {
+          c.strokeStyle = 'rgba(139,147,161,0.45)'; circ(c, m, m, s * 0.28); c.stroke();
+        }
+        c.fillStyle = rec ? '#ff4d5e' : GREY;
+        circ(c, m, m, s * (0.12 + (rec ? 0.04 * L : 0))); c.fill();
+      }
+    },
+    {
+      name: '캡슐 이퀄라이저',
+      desc: '알약 모양 안에서 막대 다섯 개가 움직입니다. 지금 화면 표시창과 가장 비슷한 계열이라 교체가 쉽습니다.',
+      draw(c, s, t, L, rec) {
+        const m = s / 2;
+        const g = c.createLinearGradient(0, 0, s, s);
+        if (rec) { g.addColorStop(0, '#00c2a8'); g.addColorStop(1, '#0091ff'); }
+        else { g.addColorStop(0, '#9aa1ad'); g.addColorStop(1, '#6c7380'); }
+        rrect(c, s * 0.06, s * 0.22, s * 0.88, s * 0.56, s * 0.28); c.fillStyle = g; c.fill();
+        const wts = [0.55, 0.82, 1, 0.82, 0.55];
+        const bw = Math.max(1, s * 0.075), sp = s * 0.135;
+        c.fillStyle = '#ffffff';
+        for (let i = 0; i < 5; i++) {
+          const env = 0.55 + 0.45 * Math.sin(t * (6 + i) + i * 1.7);
+          const h = s * (0.08 + (rec ? 0.3 * L * env * wts[i] : 0));
+          rrect(c, m + (i - 2) * sp - bw / 2, m - h / 2, bw, h, bw / 2); c.fill();
+        }
+      }
+    },
+    {
+      name: '커서 파형',
+      desc: '글자 커서 옆으로 파형이 이어집니다. 말이 곧 타이핑이 된다는 typed의 정체성을 담았습니다. 대기 중에는 커서만 깜빡입니다.',
+      draw(c, s, t, L, rec) {
+        rrect(c, s * 0.05, s * 0.05, s * 0.9, s * 0.9, s * 0.24); c.fillStyle = '#1b1d29'; c.fill();
+        const cw = Math.max(1, s * 0.075), ch = s * 0.48;
+        const blink = Math.floor(t * 1.6) % 2 ? 1 : 0.2;
+        c.fillStyle = rec ? '#ff8a1f' : `rgba(201,206,216,${blink})`;
+        rrect(c, s * 0.24, s / 2 - ch / 2, cw, ch, cw / 2); c.fill();
+        if (!rec) return;
+        for (let i = 0; i < 4; i++) {
+          const env = 0.5 + 0.5 * Math.sin(t * (7 + i * 1.3) + i * 2.2);
+          const h = s * (0.06 + 0.34 * L * env * (1 - i * 0.12));
+          c.fillStyle = `rgba(255,138,31,${0.95 - i * 0.18})`;
+          rrect(c, s * (0.42 + i * 0.12), s / 2 - h / 2, cw, h, cw / 2); c.fill();
+        }
+      }
+    },
+    {
+      name: '마이크 음파',
+      desc: '누구나 아는 마이크 모양입니다. 목소리 크기에 따라 양옆 음파 호가 한 겹, 두 겹 켜집니다.',
+      draw(c, s, t, L, rec) {
+        const m = s / 2;
+        rrect(c, s * 0.04, s * 0.04, s * 0.92, s * 0.92, s * 0.26); c.fillStyle = rec ? '#ef4565' : '#7d8594'; c.fill();
+        c.fillStyle = '#ffffff';
+        rrect(c, m - s * 0.09, s * 0.19, s * 0.18, s * 0.34, s * 0.09); c.fill();
+        c.strokeStyle = '#ffffff'; c.lineCap = 'round'; c.lineWidth = Math.max(1, s * 0.05);
+        c.beginPath(); c.arc(m, s * 0.42, s * 0.17, 0, Math.PI); c.stroke();
+        c.beginPath(); c.moveTo(m, s * 0.6); c.lineTo(m, s * 0.76); c.moveTo(m - s * 0.1, s * 0.76); c.lineTo(m + s * 0.1, s * 0.76); c.stroke();
+        if (!rec) return;
+        const arcs = [[0.3, clamp((L - 0.05) * 3)], [0.4, clamp((L - 0.4) * 2.5)]];
+        c.lineWidth = Math.max(1, s * 0.045);
+        for (const [rad, a] of arcs) {
+          if (a <= 0) continue;
+          c.strokeStyle = `rgba(255,255,255,${a})`;
+          c.beginPath(); c.arc(m, s * 0.38, s * rad, -0.22 * Math.PI, 0.22 * Math.PI); c.stroke();
+          c.beginPath(); c.arc(m, s * 0.38, s * rad, 0.78 * Math.PI, 1.22 * Math.PI); c.stroke();
+        }
+      }
+    },
+    {
+      name: '유기적 블롭',
+      desc: '물방울 같은 덩어리가 말에 맞춰 출렁입니다. 정형화된 아이콘 사이에서 가장 눈에 띕니다.',
+      draw(c, s, t, L, rec) {
+        const m = s / 2, N = 7, pts = [];
+        const tt = rec ? t : t * 0.35;
+        const amp = rec ? 0.06 + 0.17 * L : 0.035;
+        for (let k = 0; k < N; k++) {
+          const ang = (k / N) * TAU - Math.PI / 2;
+          const rad = s * 0.29 * (1 + amp * Math.sin(tt * (1.3 + k * 0.37) + k * 2.1));
+          pts.push([m + Math.cos(ang) * rad, m + Math.sin(ang) * rad]);
+        }
+        const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        c.beginPath();
+        const p0 = mid(pts[N - 1], pts[0]); c.moveTo(p0[0], p0[1]);
+        for (let k = 0; k < N; k++) { const p = pts[k], q = mid(p, pts[(k + 1) % N]); c.quadraticCurveTo(p[0], p[1], q[0], q[1]); }
+        c.closePath();
+        const g = c.createLinearGradient(0, 0, s, s);
+        if (rec) { g.addColorStop(0, '#ff5fa2'); g.addColorStop(1, '#ffb15c'); }
+        else { g.addColorStop(0, '#b7bdc7'); g.addColorStop(1, '#848b98'); }
+        c.fillStyle = g; c.fill();
+      }
+    },
+    {
+      name: '원형 스펙트럼',
+      desc: '원 둘레의 눈금 24개가 주파수처럼 솟습니다. 오디오 장비 같은 정밀한 느낌입니다.',
+      draw(c, s, t, L, rec) {
+        const m = s / 2, n = 24, R = s * 0.2;
+        c.lineCap = 'round'; c.lineWidth = Math.max(1, s * 0.032);
+        for (let i = 0; i < n; i++) {
+          const ang = (i / n) * TAU;
+          const val = 0.5 + 0.5 * Math.sin(t * 7 + i * 0.9) * Math.cos(t * 3.1 + i * 0.4);
+          const len = s * (0.035 + (rec ? 0.19 * L * val : 0));
+          c.strokeStyle = rec ? `hsl(${148 + i * 2.5} 72% 48%)` : GREY;
+          c.beginPath();
+          c.moveTo(m + Math.cos(ang) * R, m + Math.sin(ang) * R);
+          c.lineTo(m + Math.cos(ang) * (R + len), m + Math.sin(ang) * (R + len));
+          c.stroke();
+        }
+        c.fillStyle = rec ? '#19c37d' : GREY; circ(c, m, m, s * 0.075); c.fill();
+      }
+    },
+    {
+      name: '도트 매트릭스',
+      desc: '5×5 점 화면이 가운데에서 위아래로 차오릅니다. 레트로 전광판 감성이고 작은 크기에서도 또렷합니다.',
+      draw(c, s, t, L, rec) {
+        rrect(c, s * 0.05, s * 0.05, s * 0.9, s * 0.9, s * 0.2); c.fillStyle = '#14161e'; c.fill();
+        const wts = [0.6, 0.85, 1, 0.85, 0.6], cell = s * 0.16, r = Math.max(0.6, s * 0.047);
+        for (let col = 0; col < 5; col++) {
+          const lvl = rec ? L * (0.45 + 0.55 * Math.abs(Math.sin(t * 5 + col * 1.4))) * wts[col] : 0;
+          for (let row = 0; row < 5; row++) {
+            const d = Math.abs(row - 2);
+            const lit = rec ? d <= lvl * 2.6 : d === 0;
+            c.fillStyle = lit ? (rec ? '#ffd23f' : '#a3aab6') : (rec ? 'rgba(255,210,63,0.13)' : 'rgba(163,170,182,0.13)');
+            circ(c, s * 0.18 + col * cell, s * 0.18 + row * cell, r); c.fill();
+          }
+        }
+      }
+    },
+    {
+      name: '겹 사인파',
+      desc: '세 가닥 빛의 파동이 겹쳐 흐릅니다. 음성 비서 같은 세련된 인상이고 대기 중에는 한 줄로 잔잔합니다.',
+      draw(c, s, t, L, rec) {
+        const m = s / 2, R = s * 0.46;
+        circ(c, m, m, R); c.fillStyle = rec ? '#0d1430' : '#3a404c'; c.fill();
+        c.save(); circ(c, m, m, R - 0.5); c.clip();
+        c.lineWidth = Math.max(1, s * 0.035); c.lineCap = 'round';
+        if (!rec) {
+          c.strokeStyle = '#c3c8d1'; c.beginPath(); c.moveTo(s * 0.18, m); c.lineTo(s * 0.82, m); c.stroke();
+          c.restore(); return;
+        }
+        c.globalCompositeOperation = 'lighter';
+        ['#22d3ee', '#e879f9', '#facc15'].forEach((col, k) => {
+          c.strokeStyle = col; c.beginPath();
+          for (let i = 0; i <= 40; i++) {
+            const u = i / 40, x = s * 0.08 + u * s * 0.84, win = Math.sin(Math.PI * u) ** 2;
+            const y = m + Math.sin(u * TAU * (1.2 + k * 0.35) + t * (3 + k * 1.1) + k) * s * 0.3 * (0.08 + L) * win * (1 - k * 0.18);
+            i ? c.lineTo(x, y) : c.moveTo(x, y);
+          }
+          c.stroke();
+        });
+        c.restore();
+      }
+    },
+    {
+      name: '말풍선 타이핑',
+      desc: '메신저의 "입력 중" 표시처럼 말풍선 안의 점 세 개가 통통 튑니다. 받아쓰기 중이라는 뜻이 가장 직관적으로 전달됩니다.',
+      draw(c, s, t, L, rec) {
+        const m = s / 2;
+        c.fillStyle = rec ? '#3b82f6' : GREY;
+        rrect(c, s * 0.08, s * 0.14, s * 0.84, s * 0.58, s * 0.22); c.fill();
+        c.beginPath(); c.moveTo(s * 0.24, s * 0.68); c.lineTo(s * 0.2, s * 0.88); c.lineTo(s * 0.44, s * 0.7); c.closePath(); c.fill();
+        c.fillStyle = '#ffffff';
+        for (let i = 0; i < 3; i++) {
+          const dy = rec ? -s * (0.03 + 0.08 * L) * Math.max(0, Math.sin(t * 9 - i * 0.9)) : 0;
+          circ(c, m + (i - 1) * s * 0.19, s * 0.43 + dy, s * 0.058); c.fill();
+        }
+      }
+    }
+  ];
+
+  const DPR = Math.min(window.devicePixelRatio || 1, 3);
+  function makeCanvas(size) {
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(size * DPR); cv.height = Math.round(size * DPR);
+    cv.style.width = size + 'px'; cv.style.height = size + 'px';
+    const ctx = cv.getContext('2d'); ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    return { cv, ctx, size };
+  }
+
+  let picks = new Set();
+  try { const raw = localStorage.getItem('typed-icon-picks'); if (raw) picks = new Set(JSON.parse(raw)); } catch (e) {}
+  const savePicks = () => { try { localStorage.setItem('typed-icon-picks', JSON.stringify([...picks])); } catch (e) {} };
+  const pad = (n) => String(n).padStart(2, '0');
+  const pickedEl = document.getElementById('picked');
+  function renderPicked() {
+    const list = [...picks].sort((a, b) => a - b).map(pad);
+    pickedEl.innerHTML = '고른 후보 <b>' + (list.length ? list.join(', ') : '없음') + '</b>';
+  }
+
+  const grid = document.getElementById('grid');
+  const items = [];
+  designs.forEach((d, idx) => {
+    const n = idx + 1;
+    const card = document.createElement('article');
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="card-head"><span class="num">${pad(n)}</span><span class="name">${d.name}</span>
+        <button type="button" class="star" id="pick-${n}" aria-pressed="false">고르기</button></div>
+      <div class="stage"></div>
+      <div class="trays">
+        <div class="tray dark"><span>어두운 작업 표시줄</span><div class="icons"></div></div>
+        <div class="tray light"><span>밝은 작업 표시줄</span><div class="icons"></div></div>
+      </div>
+      <p class="desc">${d.desc}</p>`;
+    const main = makeCanvas(120);
+    card.querySelector('.stage').appendChild(main.cv);
+    items.push({ ...main, d, mode: 'main' });
+    card.querySelectorAll('.tray .icons').forEach((box) => {
+      [[16, 'idle'], [16, 'rec'], null, [24, 'idle'], [24, 'rec']].forEach((spec) => {
+        if (!spec) { const sep = document.createElement('i'); sep.className = 'sep'; box.appendChild(sep); return; }
+        const cvs = makeCanvas(spec[0]);
+        cvs.cv.title = (spec[1] === 'rec' ? '녹음 ' : '대기 ') + spec[0] + 'px';
+        box.appendChild(cvs.cv);
+        items.push({ ...cvs, d, mode: spec[1] });
+      });
+    });
+    const btn = card.querySelector('.star');
+    const sync = () => {
+      const on = picks.has(n);
+      btn.setAttribute('aria-pressed', String(on));
+      btn.textContent = on ? '골랐음' : '고르기';
+      card.classList.toggle('is-picked', on);
+    };
+    btn.addEventListener('click', () => { picks.has(n) ? picks.delete(n) : picks.add(n); savePicks(); sync(); renderPicked(); });
+    sync();
+    grid.appendChild(card);
+  });
+  renderPicked();
+
+  let state = 'rec', levelMode = 'auto';
+  const stRec = document.getElementById('st-rec'), stIdle = document.getElementById('st-idle');
+  const lvAuto = document.getElementById('lv-auto'), lvManual = document.getElementById('lv-manual');
+  const slider = document.getElementById('lv-slider'), meter = document.getElementById('lv-meter');
+  function setState(v) { state = v; stRec.setAttribute('aria-pressed', String(v === 'rec')); stIdle.setAttribute('aria-pressed', String(v === 'idle')); }
+  function setLevelMode(v) { levelMode = v; lvAuto.setAttribute('aria-pressed', String(v === 'auto')); lvManual.setAttribute('aria-pressed', String(v === 'manual')); slider.disabled = v !== 'manual'; }
+  stRec.addEventListener('click', () => setState('rec'));
+  stIdle.addEventListener('click', () => setState('idle'));
+  lvAuto.addEventListener('click', () => setLevelMode('auto'));
+  lvManual.addEventListener('click', () => setLevelMode('manual'));
+
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let L = 0, target = 0, speaking = true, nextSyl = 0, nextPhase = 0;
+  function simulate(now) {
+    if (now > nextPhase) { speaking = !speaking; nextPhase = now + (speaking ? 1800 + Math.random() * 1600 : 700 + Math.random() * 900); }
+    if (now > nextSyl) { target = speaking ? 0.35 + Math.random() * 0.65 : Math.random() * 0.04; nextSyl = now + 110 + Math.random() * 170; }
+  }
+
+  function frame(now) {
+    let t = now / 1000;
+    if (levelMode === 'auto') simulate(now); else target = slider.value / 100;
+    L += (target - L) * 0.22;
+    let lv = L;
+    if (reduce.matches) { t = 1.1; lv = levelMode === 'auto' ? 0.6 : target; }
+    meter.style.width = (state === 'rec' ? lv * 100 : 0) + '%';
+    for (const it of items) {
+      const rec = it.mode === 'rec' || (it.mode === 'main' && state === 'rec');
+      it.ctx.clearRect(0, 0, it.size, it.size);
+      it.ctx.save();
+      it.d.draw(it.ctx, it.size, t, rec ? lv : 0, rec);
+      it.ctx.restore();
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+
+</body>
+</html>
