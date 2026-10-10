@@ -34,7 +34,7 @@ func BuildTranscriptionOptions() *interfaces.LiveTranscriptionOptions {
 	}
 
 	return &interfaces.LiveTranscriptionOptions{
-		Model:          "nova-2",
+		Model:          "nova-3",
 		Language:       "ko",
 		Encoding:       "linear16",
 		SampleRate:     16000,

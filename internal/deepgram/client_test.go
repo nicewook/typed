@@ -13,8 +13,8 @@ func TestBuildClientOptions_KeepAlive(t *testing.T) {
 
 func TestBuildTranscriptionOptions_Defaults(t *testing.T) {
 	opts := BuildTranscriptionOptions()
-	if opts.Model != "nova-2" {
-		t.Errorf("expected Model=nova-2, got %s", opts.Model)
+	if opts.Model != "nova-3" {
+		t.Errorf("expected Model=nova-3, got %s", opts.Model)
 	}
 	if opts.Language != "ko" {
 		t.Errorf("expected Language=ko, got %s", opts.Language)
