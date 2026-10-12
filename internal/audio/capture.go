@@ -2,6 +2,7 @@ package audio
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,16 @@ type Capture struct {
 	droppedFrames atomic.Int64
 	levelMu       sync.RWMutex
 	onLevel       func(float64)
+	onStarted     func()
+}
+
+// ErrMicUnavailable means no usable capture device could be opened, e.g. no
+// microphone is connected or audio redirection is off in a remote session.
+var ErrMicUnavailable = errors.New("microphone unavailable")
+
+// SetStartedCallback registers a callback fired once the device is capturing.
+func (c *Capture) SetStartedCallback(onStarted func()) {
+	c.onStarted = onStarted
 }
 
 // NewCapture initializes a malgo context.
@@ -86,12 +97,15 @@ func (c *Capture) StreamTo(ctx context.Context, audioCh chan<- []byte) error {
 
 	device, err := malgo.InitDevice(c.ctx.Context, deviceConfig, deviceCallbacks)
 	if err != nil {
-		return fmt.Errorf("malgo device init: %w", err)
+		return fmt.Errorf("%w: device init: %v", ErrMicUnavailable, err)
 	}
 
 	if err := device.Start(); err != nil {
 		device.Uninit()
-		return fmt.Errorf("malgo device start: %w", err)
+		return fmt.Errorf("%w: device start: %v", ErrMicUnavailable, err)
+	}
+	if c.onStarted != nil {
+		c.onStarted()
 	}
 
 	// Validate sample rate after device start

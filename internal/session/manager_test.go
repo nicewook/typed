@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,7 +51,7 @@ func TestManager_Toggle_IdleToRecording(t *testing.T) {
 	var stateChanges []State
 	var mu sync.Mutex
 
-	startCalled := false
+	var startCalled atomic.Bool
 	m := NewManager(nil, func(s State) {
 		mu.Lock()
 		stateChanges = append(stateChanges, s)
@@ -59,7 +60,7 @@ func TestManager_Toggle_IdleToRecording(t *testing.T) {
 
 	// Inject a mock start function
 	m.startSession = func(ctx context.Context) error {
-		startCalled = true
+		startCalled.Store(true)
 		// Simulate a running session by blocking until context is done
 		<-ctx.Done()
 		return nil
@@ -74,7 +75,7 @@ func TestManager_Toggle_IdleToRecording(t *testing.T) {
 	// Give goroutine time to start
 	time.Sleep(50 * time.Millisecond)
 
-	if !startCalled {
+	if !startCalled.Load() {
 		t.Error("expected startSession to be called")
 	}
 	if m.State() != Recording {

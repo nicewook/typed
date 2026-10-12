@@ -22,7 +22,8 @@ internal/
   tray/
     tray.go             energye/systray 트레이 아이콘 + 메뉴 + 알림
     sounds.go           녹음 시작/정지 사운드 재생
-  typist/typist.go      TranscriptRenderer 구현, 안전 모드 포함
+  dictation/            문장 단위 입력, 음성 명령, 교정 인터페이스 (TranscriptRenderer + Boundary/Session 훅)
+  editor/               dictation의 Windows 구현: SendInput 출력, 지우기 보호 Guard
   capsule/              캡슐 이퀄라이저 마크 그리기 (표시창 프레임, 트레이 아이콘, ICO 인코딩)
   overlay/              녹음 중 화면 하단 표시창. per-pixel alpha layered window(UpdateLayeredWindow)에 capsule 프레임을 33ms마다 렌더
 cmd/genicons/           트레이 아이콘 재생성: go run ./cmd/genicons (-preview로 확대 미리보기 PNG)
@@ -31,9 +32,10 @@ cmd/genicons/           트레이 아이콘 재생성: go run ./cmd/genicons (-p
 ## 패키지 의존 방향
 
 ```text
-main → session, hotkey, tray, typist, input, deepgram, display
+main → session, hotkey, tray, dictation, editor, deepgram, display, overlay
 session → audio, deepgram
-typist → (외부 의존 없음, TypeFunc/BackspaceFunc 주입)
+dictation → (외부 의존 없음, Output/Guard/Corrector 주입)
+editor → input, hotkey
 hotkey → (Windows API 직접 호출)
 tray → (energye/systray, Windows Shell_NotifyIcon)
 input → (Windows SendInput API)
@@ -71,12 +73,23 @@ input → (Windows SendInput API)
 - Deepgram 오류: graceful drain 없이 즉시 abort 후 오류 1회 보고
 - `sessionDone`이 닫힌 뒤 `Idle` 콜백을 호출해 재시작 경쟁을 줄임
 
-### Typist 안전 모드
+### 문장 단위 입력 (dictation)
 
-- `SendInput` 반환값은 전체 입력 수와 같아야 성공
-- partial send 또는 backspace/type 실패 시 `desynced` 안전 모드로 전환
-- 안전 모드에서는 interim 덮어쓰기를 멈추고 한 번만 사용자에게 알림
-- 다음 final은 append-only로 입력하고 내부 상태를 초기화해 다음 발화부터 재동기화
+- interim은 입력하지 않는다. final을 모았다가 경계(speech_final, UtteranceEnd, finalize 응답)에서 한 문장으로 확정한다. 240자를 넘으면 경계 없이도 확정한다.
+- Deepgram 콜백은 작업을 큐에 넣기만 하고, 하나의 worker goroutine이 명령 판정 → (선택) 교정 → 입력을 순서대로 한다.
+- 음성 명령은 문장 전체가 명령어일 때만 실행한다. 예외는 문장 끝의 "오버"로, 앞 문장을 입력한 뒤 Enter를 누른다.
+- typed가 입력한 문장은 스택에 쌓는다. 지우기와 앞 문장 교체는 스택의 맨 위가 `Guard.Valid`일 때만 한다.
+- `editor.Guard`는 입력 직후의 사용자 입력 계수(`hotkey.ActivityCount`: 주입되지 않은 키다운·클릭, RCtrl과 단독 수식키 제외)와 전경 창을 기록하고, 둘 중 하나라도 바뀌면 무효로 본다.
+- 사용자 활동이 끼면 그 전의 스택을 버려서 스택은 항상 연속된 문장만 담는다. `BeginSession`도 스택을 비운다.
+- 교정기(`dictation.Corrector`)는 선택이다. 오류, 1.5초 초과, 길이 검증 실패 시 원문을 입력한다. 앞 문장 교체는 앞 문장이 보호 조건을 통과할 때만 하고, 아니면 append로 바뀐다.
+
+### 녹음 준비와 종료 시간 제한
+
+- `Recording` 상태는 연결 전에 들어간다. 시작음과 캡슐은 `SetReadyCallback`(Deepgram 연결 + 마이크 캡처 시작 후)에서 낸다.
+- 사용자 중지 후 `stopDeadline`(4초) 안에 오디오 전송이 끝나지 않으면 transport를 abort하고, 멈춘 write는 기다리지 않는다.
+- Finalize는 소켓 종료가 아니라 `from_finalize` 응답(`Handler.FlushDone`)을 기다린다. 최대 1.5초.
+- 소켓 종료(`Finish`)는 1초까지만 기다린다. SDK의 Stop이 멈춘 write와 같은 lock을 잡기 때문이다.
+- 렌더러의 `EndSession`은 마지막에 실행되어 남은 문장을 입력한다. 최대 4초.
 
 ### 문서 진실원
 
@@ -105,7 +118,7 @@ go build -ldflags "-H windowsgui" -o typed.exe ./cmd/typed/
 | 패키지 | 버전 | 용도 |
 |--------|------|------|
 | github.com/energye/systray | v1.0.3 | 시스템 트레이 |
-| github.com/gen2brain/malgo | v0.11.24 | 마이크 캡처 |
-| github.com/deepgram/deepgram-go-sdk/v3 | v3.5.0 | STT WebSocket |
-| golang.org/x/sys/windows | v0.42.0 | Windows API |
-| golang.org/x/sync | v0.20.0 | errgroup |
+| github.com/gen2brain/malgo | v0.11.26 | 마이크 캡처 |
+| github.com/deepgram/deepgram-go-sdk/v3 | v3.8.0 | STT WebSocket (nova-3, ko) |
+| golang.org/x/sys/windows | v0.49.0 | Windows API |
+| golang.org/x/image | v0.47.0 | 캡슐 표시창·아이콘 안티앨리어싱 |

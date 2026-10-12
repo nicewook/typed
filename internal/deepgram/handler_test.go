@@ -298,3 +298,87 @@ func TestBaseHandler_AllMethodsReturnNil(t *testing.T) {
 		t.Errorf("UnhandledEvent returned non-nil: %v", err)
 	}
 }
+
+// boundaryRenderer also records phrase boundaries.
+type boundaryRenderer struct {
+	mockRenderer
+	boundaries int
+}
+
+func (b *boundaryRenderer) RenderBoundary() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.boundaries++
+}
+
+func TestHandler_SpeechFinalSignalsBoundaryAfterFinal(t *testing.T) {
+	r := &boundaryRenderer{}
+	h := NewHandler(r, &bytes.Buffer{})
+
+	mr := newMessageResponse("안녕하세요", true)
+	mr.SpeechFinal = true
+	if err := h.Message(mr); err != nil {
+		t.Fatal(err)
+	}
+	notSpeechFinal := newMessageResponse("계속", true)
+	if err := h.Message(notSpeechFinal); err != nil {
+		t.Fatal(err)
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.finalCalls) != 2 || r.boundaries != 1 {
+		t.Fatalf("expected 2 finals and 1 boundary, got finals=%v boundaries=%d", r.finalCalls, r.boundaries)
+	}
+}
+
+func TestHandler_UtteranceEndSignalsBoundary(t *testing.T) {
+	r := &boundaryRenderer{}
+	h := NewHandler(r, &bytes.Buffer{})
+	if err := h.UtteranceEnd(&msginterfaces.UtteranceEndResponse{}); err != nil {
+		t.Fatal(err)
+	}
+	if r.boundaries != 1 {
+		t.Fatalf("expected boundary on utterance end, got %d", r.boundaries)
+	}
+}
+
+func TestHandler_FromFinalizeMarksFlushDoneEvenWhenEmpty(t *testing.T) {
+	r := &boundaryRenderer{}
+	h := NewHandler(r, &bytes.Buffer{})
+
+	select {
+	case <-h.FlushDone():
+		t.Fatal("flush must not be done before finalize response")
+	default:
+	}
+
+	mr := newMessageResponse("", true)
+	mr.FromFinalize = true
+	if err := h.Message(mr); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-h.FlushDone():
+	default:
+		t.Fatal("expected flush done after from_finalize result")
+	}
+	if r.boundaries != 1 {
+		t.Fatalf("expected finalize result to commit the phrase, got %d boundaries", r.boundaries)
+	}
+	select {
+	case <-h.Done():
+		t.Fatal("finalize must not be reported as socket close")
+	default:
+	}
+}
+
+func TestHandler_CloseAlsoMarksFlushDone(t *testing.T) {
+	h := NewHandler(&mockRenderer{}, &bytes.Buffer{})
+	_ = h.Close(&msginterfaces.CloseResponse{})
+	select {
+	case <-h.FlushDone():
+	default:
+		t.Fatal("expected flush done after close")
+	}
+}

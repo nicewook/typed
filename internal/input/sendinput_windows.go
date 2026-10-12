@@ -161,3 +161,10 @@ func TypeText(text string) error {
 func SendBackspaces(n int) error {
 	return sendInputs(buildBackspaceInputs(n))
 }
+
+const vkReturn = 0x0D
+
+// PressEnter sends one Enter key press.
+func PressEnter() error {
+	return sendInputs([]input{newVKDown(vkReturn), newVKUp(vkReturn)})
+}

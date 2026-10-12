@@ -14,13 +14,13 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/nicewook/typed/internal/deepgram"
+	"github.com/nicewook/typed/internal/dictation"
 	"github.com/nicewook/typed/internal/display"
+	"github.com/nicewook/typed/internal/editor"
 	"github.com/nicewook/typed/internal/hotkey"
-	"github.com/nicewook/typed/internal/input"
 	"github.com/nicewook/typed/internal/overlay"
 	"github.com/nicewook/typed/internal/session"
 	"github.com/nicewook/typed/internal/tray"
-	"github.com/nicewook/typed/internal/typist"
 )
 
 var errMissingAPIKey = errors.New("DEEPGRAM_API_KEY environment variable is not set")
@@ -39,6 +39,7 @@ const shutdownTimeout = 2 * time.Second
 type appRuntime struct {
 	manager       *session.Manager
 	onStateChange func(session.State)
+	onReady       func()
 	cleanup       func()
 }
 
@@ -56,6 +57,25 @@ func (m *multiRenderer) RenderInterim(text string) {
 func (m *multiRenderer) RenderFinal(text string) {
 	m.primary.RenderFinal(text)
 	m.secondary.RenderFinal(text)
+}
+
+// The phrase and session hooks matter only to the primary (typing) renderer.
+func (m *multiRenderer) RenderBoundary() {
+	if b, ok := m.primary.(deepgram.BoundaryRenderer); ok {
+		b.RenderBoundary()
+	}
+}
+
+func (m *multiRenderer) BeginSession() {
+	if s, ok := m.primary.(deepgram.SessionRenderer); ok {
+		s.BeginSession()
+	}
+}
+
+func (m *multiRenderer) EndSession() {
+	if s, ok := m.primary.(deepgram.SessionRenderer); ok {
+		s.EndSession()
+	}
 }
 
 func validateAPIKey() error {
@@ -109,19 +129,28 @@ func newAppRuntime(renderer deepgram.TranscriptRenderer, onError func(error)) ap
 		log.Printf("[state] %v", s)
 		switch s {
 		case session.Recording:
-			withOverlay(func(controller overlay.Controller) { controller.Show() })
 			setTrayRecording()
-			playStartSound()
 		case session.Stopping:
 			withOverlay(func(controller overlay.Controller) { controller.Hide() })
 			setTrayStopping()
 			playStopSound()
 		case session.Idle:
+			// A recording can end straight from Recording (connect or mic
+			// failure), so Idle must also clear the overlay.
+			withOverlay(func(controller overlay.Controller) { controller.Hide() })
 			setTrayIdle()
 		}
 	}
 
+	// The microphone is live: only now is it safe to start talking.
+	onReady := func() {
+		log.Printf("[state] microphone ready")
+		withOverlay(func(controller overlay.Controller) { controller.Show() })
+		playStartSound()
+	}
+
 	mgr := session.NewManager(renderer, onStateChange, onError)
+	mgr.SetReadyCallback(onReady)
 	if currentOverlay != nil {
 		mgr.SetLevelCallback(func(level float64) {
 			withOverlay(func(controller overlay.Controller) { controller.SetLevel(level) })
@@ -147,6 +176,7 @@ func newAppRuntime(renderer deepgram.TranscriptRenderer, onError func(error)) ap
 	return appRuntime{
 		manager:       mgr,
 		onStateChange: onStateChange,
+		onReady:       onReady,
 		cleanup:       cleanup,
 	}
 }
@@ -181,21 +211,31 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Renderer: Typist for cursor-position typing, optionally with ConsoleRenderer in debug mode
-	var renderer deepgram.TranscriptRenderer
-	typ := typist.New(input.TypeText, input.SendBackspaces, func(err error) {
-		log.Printf("[typist] safe mode: %v", err)
-		tray.ShowNotification("typed 입력 보호", "입력 동기화가 어긋나 중간 타이핑을 잠시 중단합니다.")
+	// Renderer: the dictation pipeline types one phrase per pause and runs
+	// voice commands; debug mode also mirrors results to the console.
+	var stopFromVoice func()
+	corrector, correctTimeout := newCorrector()
+	dict := dictation.New(dictation.Config{
+		Output:         editor.Keyboard{},
+		Guard:          editor.Guard{},
+		Corrector:      corrector,
+		CorrectTimeout: correctTimeout,
+		OnStop: func() {
+			if stopFromVoice != nil {
+				go stopFromVoice()
+			}
+		},
+		OnError: typingErrorNotifier(),
 	})
+	var renderer deepgram.TranscriptRenderer = dict
 	if *debug {
 		console := display.NewConsoleRenderer(os.Stdout)
-		renderer = &multiRenderer{primary: typ, secondary: console}
-	} else {
-		renderer = typ
+		renderer = &multiRenderer{primary: dict, secondary: console}
 	}
 
 	runtime := newAppRuntime(renderer, func(err error) {
-		tray.ShowNotification("typed 오류", err.Error())
+		title, message := sessionErrorMessage(err)
+		tray.ShowNotification(title, message)
 	})
 	defer runtime.cleanup()
 	mgr := runtime.manager
@@ -221,6 +261,13 @@ func main() {
 			return
 		}
 		tray.ShowNotification("typed", "녹음 전환 실패: "+err.Error())
+	}
+
+	stopFromVoice = func() {
+		if mgr.State() == session.Recording {
+			log.Println("[voice] stop command")
+			handleToggleError(mgr.Toggle(ctx))
+		}
 	}
 
 	// Listen for toggle events

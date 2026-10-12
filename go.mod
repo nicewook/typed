@@ -8,7 +8,6 @@ require (
 	github.com/gen2brain/malgo v0.11.26
 	github.com/mattn/go-runewidth v0.0.31
 	golang.org/x/image v0.47.0
-	golang.org/x/sync v0.23.0
 	golang.org/x/sys v0.49.0
 )
 

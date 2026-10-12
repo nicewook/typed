@@ -101,7 +101,7 @@ func installRuntimeTestSeams(t *testing.T, overlayCtrl overlay.Controller, overl
 	return startSounds, stopSounds, trayRecording, trayStopping, trayIdle
 }
 
-func TestNewAppRuntime_RecordingShowsOverlayAndPlaysStartSound(t *testing.T) {
+func TestNewAppRuntime_RecordingOnlyMarksTrayUntilMicIsReady(t *testing.T) {
 	overlayCtrl := &fakeOverlay{}
 	startSounds, stopSounds, trayRecording, trayStopping, trayIdle := installRuntimeTestSeams(t, overlayCtrl, nil)
 
@@ -111,14 +111,8 @@ func TestNewAppRuntime_RecordingShowsOverlayAndPlaysStartSound(t *testing.T) {
 	if runtime.manager == nil {
 		t.Fatal("expected runtime manager")
 	}
-	if overlayCtrl.showCalls != 1 {
-		t.Fatalf("expected overlay show once, got %d", overlayCtrl.showCalls)
-	}
-	if overlayCtrl.hideCalls != 0 {
-		t.Fatalf("expected overlay hide to stay unused, got %d", overlayCtrl.hideCalls)
-	}
-	if *startSounds != 1 {
-		t.Fatalf("expected start sound once, got %d", *startSounds)
+	if overlayCtrl.showCalls != 0 || *startSounds != 0 {
+		t.Fatalf("overlay and start sound must wait for the mic (show=%d start=%d)", overlayCtrl.showCalls, *startSounds)
 	}
 	if *stopSounds != 0 {
 		t.Fatalf("expected stop sound to stay unused, got %d", *stopSounds)
@@ -128,12 +122,29 @@ func TestNewAppRuntime_RecordingShowsOverlayAndPlaysStartSound(t *testing.T) {
 	}
 }
 
+func TestNewAppRuntime_ReadyShowsOverlayAndPlaysStartSound(t *testing.T) {
+	overlayCtrl := &fakeOverlay{}
+	startSounds, _, _, _, _ := installRuntimeTestSeams(t, overlayCtrl, nil)
+
+	runtime := newAppRuntime(nil, nil)
+	runtime.onStateChange(session.Recording)
+	runtime.onReady()
+
+	if overlayCtrl.showCalls != 1 {
+		t.Fatalf("expected overlay show once, got %d", overlayCtrl.showCalls)
+	}
+	if *startSounds != 1 {
+		t.Fatalf("expected start sound once, got %d", *startSounds)
+	}
+}
+
 func TestNewAppRuntime_StoppingHidesOverlayAndPlaysStopSound(t *testing.T) {
 	overlayCtrl := &fakeOverlay{}
 	startSounds, stopSounds, trayRecording, trayStopping, trayIdle := installRuntimeTestSeams(t, overlayCtrl, nil)
 
 	runtime := newAppRuntime(nil, nil)
 	runtime.onStateChange(session.Recording)
+	runtime.onReady()
 	runtime.onStateChange(session.Stopping)
 
 	if overlayCtrl.showCalls != 1 {
@@ -153,17 +164,18 @@ func TestNewAppRuntime_StoppingHidesOverlayAndPlaysStopSound(t *testing.T) {
 	}
 }
 
-func TestNewAppRuntime_IdleLeavesOverlayHiddenAndDoesNotReplayStopSound(t *testing.T) {
+func TestNewAppRuntime_IdleKeepsOverlayHiddenAndDoesNotReplayStopSound(t *testing.T) {
 	overlayCtrl := &fakeOverlay{}
 	startSounds, stopSounds, trayRecording, trayStopping, trayIdle := installRuntimeTestSeams(t, overlayCtrl, nil)
 
 	runtime := newAppRuntime(nil, nil)
 	runtime.onStateChange(session.Recording)
+	runtime.onReady()
 	runtime.onStateChange(session.Stopping)
 	runtime.onStateChange(session.Idle)
 
-	if overlayCtrl.hideCalls != 1 {
-		t.Fatalf("expected overlay hide to remain at one call, got %d", overlayCtrl.hideCalls)
+	if overlayCtrl.hideCalls < 1 {
+		t.Fatalf("expected overlay hidden, got %d hide calls", overlayCtrl.hideCalls)
 	}
 	if *startSounds != 1 {
 		t.Fatalf("expected start sound once, got %d", *startSounds)
@@ -176,6 +188,26 @@ func TestNewAppRuntime_IdleLeavesOverlayHiddenAndDoesNotReplayStopSound(t *testi
 	}
 }
 
+func TestNewAppRuntime_FailureFromRecordingStraightToIdleHidesOverlay(t *testing.T) {
+	overlayCtrl := &fakeOverlay{}
+	_, stopSounds, _, _, trayIdle := installRuntimeTestSeams(t, overlayCtrl, nil)
+
+	runtime := newAppRuntime(nil, nil)
+	runtime.onStateChange(session.Recording)
+	runtime.onReady()
+	runtime.onStateChange(session.Idle) // e.g. Deepgram error mid-recording
+
+	if overlayCtrl.hideCalls != 1 {
+		t.Fatalf("expected overlay hidden on error exit, got %d hide calls", overlayCtrl.hideCalls)
+	}
+	if *stopSounds != 0 {
+		t.Fatalf("error exit must not play the stop sound, got %d", *stopSounds)
+	}
+	if *trayIdle != 1 {
+		t.Fatalf("expected tray idle, got %d", *trayIdle)
+	}
+}
+
 func TestNewAppRuntime_OverlayInitFailureDoesNotBreakSetupBehavior(t *testing.T) {
 	startSounds, stopSounds, trayRecording, trayStopping, trayIdle := installRuntimeTestSeams(t, nil, errors.New("overlay boom"))
 
@@ -185,6 +217,7 @@ func TestNewAppRuntime_OverlayInitFailureDoesNotBreakSetupBehavior(t *testing.T)
 	}
 
 	runtime.onStateChange(session.Recording)
+	runtime.onReady()
 	runtime.onStateChange(session.Stopping)
 	runtime.onStateChange(session.Idle)
 	runtime.cleanup()

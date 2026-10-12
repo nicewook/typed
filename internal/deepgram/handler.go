@@ -16,6 +16,22 @@ type TranscriptRenderer interface {
 	RenderFinal(text string)
 }
 
+// BoundaryRenderer is optionally implemented by renderers that want to know
+// when the speaker paused (speech_final, UtteranceEnd, or a finalize flush).
+// Renderers use it to commit the finals collected since the last boundary.
+type BoundaryRenderer interface {
+	RenderBoundary()
+}
+
+// SessionRenderer is optionally implemented by renderers that keep
+// per-recording state. BeginSession runs before audio starts; EndSession runs
+// after the last transcript of the recording has been delivered and may block
+// briefly while the renderer commits pending text.
+type SessionRenderer interface {
+	BeginSession()
+	EndSession()
+}
+
 // BaseHandler provides no-op implementations for Deepgram callback methods
 // that Handler does not need to override.
 type BaseHandler struct{}
@@ -34,7 +50,9 @@ type Handler struct {
 	renderer  TranscriptRenderer
 	errWriter io.Writer
 	done      chan struct{}
-	closeOnce sync.Once   // prevents double-close panic on done channel
+	closeOnce sync.Once // prevents double-close panic on done channel
+	flushed   chan struct{}
+	flushOnce sync.Once
 	OnError   func(error) // optional: called on Deepgram error for session cancellation
 	debug     bool
 }
@@ -46,8 +64,19 @@ func NewHandler(renderer TranscriptRenderer, errWriter io.Writer) *Handler {
 		renderer:  renderer,
 		errWriter: errWriter,
 		done:      make(chan struct{}),
+		flushed:   make(chan struct{}),
 		debug:     os.Getenv("TYPED_DEBUG_DEEPGRAM") != "",
 	}
+}
+
+func (h *Handler) boundary() {
+	if b, ok := h.renderer.(BoundaryRenderer); ok {
+		b.RenderBoundary()
+	}
+}
+
+func (h *Handler) markFlushed() {
+	h.flushOnce.Do(func() { close(h.flushed) })
 }
 
 // Message handles a transcription result from Deepgram.
@@ -73,26 +102,33 @@ func (h *Handler) Message(mr *msginterfaces.MessageResponse) error {
 	if mr == nil {
 		return nil
 	}
+	// A finalize request is answered by a final result flagged from_finalize.
+	// Mark the flush done after delivering it so the session can stop waiting.
+	if mr.FromFinalize {
+		defer h.markFlushed()
+	}
 	if h.renderer == nil {
 		return nil
 	}
-	if len(mr.Channel.Alternatives) == 0 {
-		return nil
-	}
-	text := strings.TrimSpace(mr.Channel.Alternatives[0].Transcript)
-	if text == "" {
-		return nil
+	text := ""
+	if len(mr.Channel.Alternatives) > 0 {
+		text = strings.TrimSpace(mr.Channel.Alternatives[0].Transcript)
 	}
 
-	if mr.IsFinal {
-		h.renderer.RenderFinal(text)
-	} else {
-		h.renderer.RenderInterim(text)
+	if text != "" {
+		if mr.IsFinal {
+			h.renderer.RenderFinal(text)
+		} else {
+			h.renderer.RenderInterim(text)
+		}
+	}
+	if mr.IsFinal && (mr.SpeechFinal || mr.FromFinalize) {
+		h.boundary()
 	}
 	return nil
 }
 
-// UtteranceEnd logs utterance boundaries when debug tracing is enabled.
+// UtteranceEnd marks a pause in speech as a boundary.
 func (h *Handler) UtteranceEnd(ur *msginterfaces.UtteranceEndResponse) error {
 	if h.debug && ur != nil {
 		fmt.Fprintf(
@@ -101,6 +137,9 @@ func (h *Handler) UtteranceEnd(ur *msginterfaces.UtteranceEndResponse) error {
 			ur.Channel,
 			ur.LastWordEnd,
 		)
+	}
+	if h.renderer != nil {
+		h.boundary()
 	}
 	return nil
 }
@@ -118,7 +157,15 @@ func (h *Handler) Error(er *msginterfaces.ErrorResponse) error {
 func (h *Handler) Close(_ *msginterfaces.CloseResponse) error {
 	fmt.Fprintf(h.errWriter, "[disconnected] Deepgram WebSocket closed\n")
 	h.closeOnce.Do(func() { close(h.done) })
+	h.markFlushed()
 	return nil
+}
+
+// FlushDone returns a channel that is closed once the transcript of a
+// finalize request has been delivered (or the connection closed, whichever
+// comes first). The session waits on this instead of the socket close.
+func (h *Handler) FlushDone() <-chan struct{} {
+	return h.flushed
 }
 
 // Done returns a read-only channel that is closed when the Deepgram

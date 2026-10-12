@@ -8,9 +8,8 @@ import (
 	"log"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
-
-	"golang.org/x/sync/errgroup"
 
 	"github.com/nicewook/typed/internal/audio"
 	"github.com/nicewook/typed/internal/deepgram"
@@ -48,6 +47,7 @@ type Manager struct {
 	renderer      deepgram.TranscriptRenderer
 	onStateChange func(State)
 	levelCallback func(float64)
+	readyCallback func()        // called once audio capture is live
 	onError       func(error)   // called when session ends with error (for user notification)
 	sessionDone   chan struct{} // closed when the session goroutine exits
 	sessionCancel context.CancelFunc
@@ -91,6 +91,22 @@ func (m *Manager) SetLevelCallback(onLevel func(float64)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.levelCallback = onLevel
+}
+
+// SetReadyCallback installs a callback fired when the microphone is capturing
+// and Deepgram is connected, i.e. when speech will actually be heard. The
+// start sound and overlay belong here rather than on the Recording state,
+// which is entered before the connection exists.
+func (m *Manager) SetReadyCallback(onReady func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.readyCallback = onReady
+}
+
+func (m *Manager) currentReadyCallback() func() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.readyCallback
 }
 
 func (m *Manager) setState(s State) {
@@ -202,6 +218,7 @@ func (m *Manager) Toggle(ctx context.Context) error {
 
 		go func() {
 			err := m.startSession(sessionCtx)
+			cancel() // release the session context on every exit path
 
 			var idleCallback func()
 			onError := m.onError
@@ -300,19 +317,55 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	}
 }
 
+// Timing budget for ending a recording. A user stop must reach Idle within
+// roughly stopDeadline + finalizeTimeout + finishTimeout + the renderer's own
+// end-of-session wait, even if the network stalls mid-write.
+var (
+	stopDeadline    = 4 * time.Second         // capture stop → transport abort
+	finalizeTimeout = 1500 * time.Millisecond // Finalize → flushed transcript
+	finishTimeout   = 1 * time.Second         // closing the socket
+)
+
 func (m *Manager) defaultStartSession(ctx context.Context) error {
+	if r, ok := m.renderer.(deepgram.SessionRenderer); ok {
+		r.BeginSession()
+		// Runs last: every transcript of this recording has been delivered.
+		defer r.EndSession()
+	}
+
 	captureCtx, stopCapture := context.WithCancel(ctx)
 	sessionCtx, abortTransport := context.WithCancel(ctx)
+	defer abortTransport()
 
-	var stopOnce sync.Once
-	stopCaptureGracefully := func() {
-		stopOnce.Do(stopCapture)
-	}
 	var abortOnce sync.Once
-	abortSession := func() {
+	var abortSession func()
+	var stopOnce sync.Once
+	var stopTimer *time.Timer
+	var stopTimerMu sync.Mutex
+	stopCaptureGracefully := func() {
+		stopOnce.Do(func() {
+			stopCapture()
+			// A stalled websocket write must not keep the session in
+			// Stopping forever: abort the transport after the deadline.
+			stopTimerMu.Lock()
+			stopTimer = time.AfterFunc(stopDeadline, func() {
+				log.Printf("[session] stop deadline (%v) exceeded → aborting transport", stopDeadline)
+				abortSession()
+			})
+			stopTimerMu.Unlock()
+		})
+	}
+	abortSession = func() {
 		stopCaptureGracefully()
 		abortOnce.Do(abortTransport)
 	}
+	defer func() {
+		stopTimerMu.Lock()
+		if stopTimer != nil {
+			stopTimer.Stop()
+		}
+		stopTimerMu.Unlock()
+	}()
 	m.installSessionControls(stopCaptureGracefully, abortSession)
 
 	var sessionErrMu sync.Mutex
@@ -336,7 +389,7 @@ func (m *Manager) defaultStartSession(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("deepgram client: %w", err)
 	}
-	defer dgSession.Finish()
+	defer runBounded("deepgram finish", finishTimeout, dgSession.Finish)
 
 	if !dgSession.Connect() {
 		return fmt.Errorf("failed to connect to Deepgram")
@@ -353,32 +406,76 @@ func (m *Manager) defaultStartSession(ctx context.Context) error {
 		capture.SetLevelCallback(m.currentLevelCallback())
 	}
 
-	g := new(errgroup.Group)
+	// Ready means "speech will be heard". Captures that can report when the
+	// device actually started fire it then; others fire it once streaming
+	// begins.
+	var micStarted atomic.Bool
+	var readyOnce sync.Once
+	markReady := func() {
+		readyOnce.Do(func() {
+			micStarted.Store(true)
+			if onReady := m.currentReadyCallback(); onReady != nil {
+				onReady()
+			}
+		})
+	}
+	startedCapture, reportsStart := mic.(startedCallbackCapture)
+	if reportsStart {
+		startedCapture.SetStartedCallback(markReady)
+	}
 
-	g.Go(func() error {
+	captureDone := make(chan error, 1)
+	go func() {
 		defer close(audioCh)
-		return mic.StreamTo(captureCtx, audioCh)
-	})
+		captureDone <- mic.StreamTo(captureCtx, audioCh)
+	}()
 
-	g.Go(func() error {
+	drainDone := make(chan error, 1)
+	go func() {
 		err := drainToWriter(audioCh, dgSession)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			abortSession()
 		}
-		return err
-	})
+		drainDone <- err
+	}()
 
-	waitErr := g.Wait()
-	if waitErr != nil && !errors.Is(waitErr, context.Canceled) {
-		recordSessionError(waitErr)
+	if !reportsStart {
+		markReady()
+	}
+
+	// Wait for the audio to drain. If the transport is aborted while a write
+	// is stuck inside the SDK, stop waiting; that goroutine ends when the
+	// socket finally errors out.
+	var drainErr error
+	select {
+	case drainErr = <-drainDone:
+	case <-sessionCtx.Done():
+		select {
+		case drainErr = <-drainDone:
+		case <-time.After(200 * time.Millisecond):
+			drainErr = context.Canceled
+		}
+	}
+	var captureErr error
+	select {
+	case captureErr = <-captureDone:
+	case <-time.After(time.Second):
+		log.Printf("[session] capture did not stop within 1s")
+	}
+	for _, err := range []error{drainErr, captureErr} {
+		if err != nil && !errors.Is(err, context.Canceled) {
+			recordSessionError(err)
+		}
 	}
 
 	if dropped := mic.DroppedFrames(); dropped > 0 {
 		fmt.Fprintf(os.Stderr, "[warning] dropped %d audio frames\n", dropped)
 	}
 
-	if sessionCtx.Err() == nil {
-		finalizeWithTimeout(dgSession, dgSession.Done(), 2*time.Second)
+	// Nothing was ever sent if the microphone never started, so there is no
+	// transcript to flush.
+	if sessionCtx.Err() == nil && micStarted.Load() {
+		finalizeWithTimeout(dgSession, dgSession.Done(), finalizeTimeout)
 	}
 
 	sessionErrMu.Lock()
@@ -414,6 +511,10 @@ type levelCallbackCapture interface {
 	SetLevelCallback(func(float64))
 }
 
+type startedCallbackCapture interface {
+	SetStartedCallback(func())
+}
+
 type liveSession interface {
 	io.Writer
 	Connect() bool
@@ -440,7 +541,7 @@ func newDeepgramLiveSession(ctx context.Context, renderer deepgram.TranscriptRen
 	if err != nil {
 		return nil, err
 	}
-	return &deepgramLiveSession{client: client, done: handler.Done()}, nil
+	return &deepgramLiveSession{client: client, done: handler.FlushDone()}, nil
 }
 
 // finalizeWithTimeout calls f.Finalize() and waits for done to close.
@@ -468,5 +569,20 @@ func finalizeWithTimeout(f finalizer, done <-chan struct{}, timeout time.Duratio
 	case <-done:
 	case <-timer.C:
 		fmt.Fprintln(os.Stderr, "[warning] close timeout, proceeding with shutdown")
+	}
+}
+
+// runBounded runs fn but stops waiting after timeout. The SDK's Stop takes
+// the same lock as a stuck write, so closing must not block shutdown.
+func runBounded(name string, timeout time.Duration, fn func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		log.Printf("[session] %s did not finish within %v", name, timeout)
 	}
 }

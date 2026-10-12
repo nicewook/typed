@@ -26,14 +26,14 @@ func BuildClientOptions() *interfaces.ClientOptions {
 // The UtteranceEndMs value can be overridden via the TYPED_UTTERANCE_END_MS
 // environment variable; non-numeric values fall back to the default "1000".
 func BuildTranscriptionOptions() *interfaces.LiveTranscriptionOptions {
-	utteranceEndMs := "1000"
-	if envVal := os.Getenv("TYPED_UTTERANCE_END_MS"); envVal != "" {
-		if _, err := strconv.Atoi(envVal); err == nil {
-			utteranceEndMs = envVal
-		}
-	}
+	// Deepgram rejects utterance_end_ms below 1000.
+	utteranceEndMs := strconv.Itoa(envMillis("TYPED_UTTERANCE_END_MS", 1000, 1000, 5000))
+	// Silence that ends a phrase (speech_final). typed commits and types one
+	// phrase per pause, so this is the main latency knob.
+	endpointingMs := strconv.Itoa(envMillis("TYPED_ENDPOINTING_MS", 600, 100, 3000))
 
 	return &interfaces.LiveTranscriptionOptions{
+		Endpointing:    endpointingMs,
 		Model:          "nova-3",
 		Language:       "ko",
 		Encoding:       "linear16",
@@ -44,6 +44,16 @@ func BuildTranscriptionOptions() *interfaces.LiveTranscriptionOptions {
 		VadEvents:      true,
 		UtteranceEndMs: utteranceEndMs,
 	}
+}
+
+// envMillis reads a millisecond setting, falling back to def when the value
+// is missing, not a number, or outside [min, max].
+func envMillis(name string, def, min, max int) int {
+	v, err := strconv.Atoi(os.Getenv(name))
+	if err != nil || v < min || v > max {
+		return def
+	}
+	return v
 }
 
 // Client wraps the Deepgram SDK's WSCallback and exposes io.Writer.
