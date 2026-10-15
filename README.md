@@ -37,6 +37,8 @@ Windows 시스템 트레이에서 동작하는 한국어 음성 입력 앱이다
 | `TYPED_GEMINI_MAX_RPM` | 14 | 분당 최대 교정 요청 수. 무료 한도(분당 15회)보다 낮게 둔다 |
 | `TYPED_REWRITE_TIMEOUT_MS` | 2000 | 이 시간 안에 교정이 안 오면 원문을 입력한다 |
 | `TYPED_REWRITE` | 없음 | `off`면 키가 있어도 교정을 끈다 |
+| `TYPED_SAVE_AUDIO` | 없음 | 값이 있으면 녹음마다 마이크 음성을 `%APPDATA%\typed\recordings`에 WAV로 저장한다. 음성 인식 품질 비교용 |
+ecordings`에 WAV로 저장한다. 음성 인식 품질 비교용 |
 
 ### Gemini 교정
 
@@ -47,7 +49,21 @@ Windows 시스템 트레이에서 동작하는 한국어 음성 입력 앱이다
 - 무료 티어로 보낸 문장은 Google 제품 개선에 쓰일 수 있다. 로그에는 문장 내용을 남기지 않고 글자 수와 시간만 남긴다.
 - 목록 서식(줄바꿈)은 아직 하지 않는다. 채팅 입력창에서 줄바꿈이 전송으로 처리될 수 있어서 한 줄로 입력한다.
 
-## 사전 요구사항
+## 내려받아 쓰기 (빌드 없이)
+
+1. GitHub Releases에서 `typed-<버전>-windows-amd64.zip`을 받아 원하는 폴더에 푼다.
+2. `setup.cmd`를 더블클릭한다. Deepgram 키(필수)와 Gemini 키(선택)를 가려진 입력으로 받아 사용자 환경변수에 저장하고, 시작 메뉴 바로가기를 만든 뒤 typed를 실행한다. 로그인 시 자동 실행도 고를 수 있다.
+3. 자세한 사용법은 묶음 안의 `시작하기.txt`에 있다.
+
+exe는 Windows 10/11 기본 런타임만 쓰므로 Go나 GCC를 설치할 필요가 없다. 서명되지 않은 exe라 처음 실행할 때 SmartScreen 경고가 뜨면 "추가 정보 → 실행"을 누른다.
+
+릴리스 묶음 만들기 (Go, GCC 필요):
+
+```powershell
+pwsh scripts/release.ps1 -Version v0.1.0
+```
+
+## 사전 요구사항 (직접 빌드할 때)
 
 - Windows 10/11 x64
 - [Go 1.26+](https://go.dev/dl/)

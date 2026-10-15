@@ -26,3 +26,6 @@ Desktop.ini
 # Crash dumps & temp files
 bash.exe.stackdump
 *.exe~
+
+# Release packaging output
+dist/

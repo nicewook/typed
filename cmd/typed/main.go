@@ -25,6 +25,9 @@ import (
 
 var errMissingAPIKey = errors.New("DEEPGRAM_API_KEY environment variable is not set")
 
+// version is set at release build time with -ldflags "-X main.version=vX.Y.Z".
+var version = "dev"
+
 var (
 	newOverlayController = overlay.NewController
 	setTrayRecording     = tray.SetRecording
@@ -183,7 +186,12 @@ func newAppRuntime(renderer deepgram.TranscriptRenderer, onError func(error)) ap
 
 func main() {
 	debug := flag.Bool("debug", false, "enable debug mode (console output)")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println("typed", version)
+		return
+	}
 
 	// Logging
 	if !*debug {
@@ -197,6 +205,7 @@ func main() {
 		// Redirect it to the log file so Deepgram SDK and session errors don't panic.
 		os.Stderr = logFile
 	}
+	log.Printf("typed %s starting", version)
 
 	// API key validation
 	if err := validateAPIKey(); err != nil {
