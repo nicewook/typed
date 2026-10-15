@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -430,9 +431,15 @@ func (m *Manager) defaultStartSession(ctx context.Context) error {
 		captureDone <- mic.StreamTo(captureCtx, audioCh)
 	}()
 
+	var sink io.Writer = dgSession
+	if rec := openSessionRecording(); rec != nil {
+		defer rec.Close()
+		sink = &teeWriter{primary: dgSession, copy: rec}
+	}
+
 	drainDone := make(chan error, 1)
 	go func() {
-		err := drainToWriter(audioCh, dgSession)
+		err := drainToWriter(audioCh, sink)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			abortSession()
 		}
@@ -585,4 +592,41 @@ func runBounded(name string, timeout time.Duration, fn func()) {
 	case <-time.After(timeout):
 		log.Printf("[session] %s did not finish within %v", name, timeout)
 	}
+}
+
+// openSessionRecording saves the microphone audio of each recording to
+// %APPDATA%\typed\recordings when TYPED_SAVE_AUDIO is set. It is off by
+// default; the files let cmd/sttprobe replay real speech to compare
+// speech-to-text engines.
+func openSessionRecording() io.WriteCloser {
+	if os.Getenv("TYPED_SAVE_AUDIO") == "" {
+		return nil
+	}
+	dir := filepath.Join(os.Getenv("APPDATA"), "typed", "recordings")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		log.Printf("[session] recording dir: %v", err)
+		return nil
+	}
+	path := filepath.Join(dir, time.Now().Format("20060102-150405")+".wav")
+	w, err := audio.CreateWAV(path)
+	if err != nil {
+		log.Printf("[session] recording file: %v", err)
+		return nil
+	}
+	log.Printf("[session] saving audio to %s", path)
+	return w
+}
+
+// teeWriter sends audio to the transport and keeps a best-effort copy.
+type teeWriter struct {
+	primary io.Writer
+	copy    io.Writer
+}
+
+func (t *teeWriter) Write(p []byte) (int, error) {
+	n, err := t.primary.Write(p)
+	if n > 0 {
+		_, _ = t.copy.Write(p[:n])
+	}
+	return n, err
 }

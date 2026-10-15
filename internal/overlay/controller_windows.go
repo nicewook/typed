@@ -18,9 +18,9 @@ import (
 // capsule into a 32-bit DIB and hands it to UpdateLayeredWindow, so the pill
 // gets smooth edges and a soft shadow over any background.
 const (
-	overlayWidth       = 188
-	overlayHeight      = 76
-	overlayBottomInset = 52
+	overlayWidth       = 64
+	overlayHeight      = 26
+	overlayBottomInset = 60
 	overlayTimerID     = 1
 	overlayTimerMS     = 33
 

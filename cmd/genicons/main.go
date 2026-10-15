@@ -81,13 +81,22 @@ func writePreview(path string) error {
 			y += rowH
 		}
 	}
+	// Overlay frames at levels 0, 0.5, 1: actual size, then 3x enlarged.
+	const ow, oh, oz = 64, 26, 3
 	for i, bg := range bgs {
 		for j, lv := range []float64{0, 0.5, 1} {
-			frame := image.NewRGBA(image.Rect(0, 0, 188, 76))
+			frame := image.NewRGBA(image.Rect(0, 0, ow, oh))
 			capsule.DrawOverlay(frame, capsule.Frame{Level: lv, Time: 1.1, Recording: true})
-			at := image.Pt(10+j*230, y+i*100)
-			draw.Draw(sheet, image.Rect(at.X, at.Y, at.X+208, at.Y+96), image.NewUniform(bg), image.Point{}, draw.Src)
-			draw.Draw(sheet, image.Rect(at.X+10, at.Y+10, at.X+198, at.Y+86), frame, image.Point{}, draw.Over)
+			at := image.Pt(10+j*(ow*oz+120), y+i*(oh*oz+30))
+			draw.Draw(sheet, image.Rect(at.X, at.Y, at.X+ow*oz+100, at.Y+oh*oz+20), image.NewUniform(bg), image.Point{}, draw.Src)
+			draw.Draw(sheet, image.Rect(at.X+10, at.Y+10, at.X+10+ow, at.Y+10+oh), frame, image.Point{}, draw.Over)
+			zx := at.X + ow + 25
+			for py := 0; py < oh; py++ {
+				for px := 0; px < ow; px++ {
+					draw.Draw(sheet, image.Rect(zx+px*oz, at.Y+10+py*oz, zx+(px+1)*oz, at.Y+10+(py+1)*oz),
+						image.NewUniform(frame.RGBAAt(px, py)), image.Point{}, draw.Over)
+				}
+			}
 		}
 	}
 

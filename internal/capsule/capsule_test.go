@@ -32,14 +32,14 @@ func TestBarFractions_SpeechRaisesBarsWithinPill(t *testing.T) {
 }
 
 func TestDrawOverlay_TransparentCornersOpaqueCenter(t *testing.T) {
-	img := image.NewRGBA(image.Rect(0, 0, 188, 76))
+	img := image.NewRGBA(image.Rect(0, 0, 64, 26))
 	DrawOverlay(img, Frame{Recording: true, Level: 0.7, Time: 1})
 
 	if a := img.RGBAAt(0, 0).A; a != 0 {
 		t.Fatalf("expected transparent corner, got alpha %d", a)
 	}
-	x, y, w, _ := OverlayPill(188, 76)
-	if a := img.RGBAAt(int(x+w*0.2), int(y+4)).A; a != 0xff {
+	x, y, w, h := OverlayPill(64, 26)
+	if a := img.RGBAAt(int(x+w*0.12), int(y+h*0.5)).A; a != 0xff {
 		t.Fatalf("expected opaque pill body, got alpha %d", a)
 	}
 }

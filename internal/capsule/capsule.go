@@ -68,11 +68,12 @@ func DrawOverlay(dst *image.RGBA, f Frame) {
 	x, y, w, h := OverlayPill(dst.Bounds().Dx(), dst.Bounds().Dy())
 	r := h / 2
 
-	// Faux blurred shadow: a few expanding, fading pills offset downward.
-	for i, a := range []uint8{28, 18, 10} {
-		grow := float64(i+1) * 1.5
+	// Faint contact shadow so the pill separates from light backgrounds
+	// without drawing attention.
+	for i, a := range []uint8{22, 10} {
+		grow := float64(i+1) * 0.8
 		fillRoundRect(dst, image.NewUniform(color.RGBA{0, 0, 0, a}),
-			x-grow, y-grow+3, w+2*grow, h+2*grow, r+grow)
+			x-grow, y-grow+1.5, w+2*grow, h+2*grow, r+grow)
 	}
 
 	from, to := gradientColors(f.Recording)
@@ -94,8 +95,8 @@ func DrawOverlay(dst *image.RGBA, f Frame) {
 // OverlayPill returns the pill rectangle inside an overlay canvas of the
 // given size, leaving room on every side for the shadow.
 func OverlayPill(canvasW, canvasH int) (x, y, w, h float64) {
-	const margin = 10
-	return margin, margin - 2, float64(canvasW) - 2*margin, float64(canvasH) - 2*margin
+	const margin = 4
+	return margin, margin - 1, float64(canvasW) - 2*margin, float64(canvasH) - 2*margin
 }
 
 func gradientColors(recording bool) (color.RGBA, color.RGBA) {

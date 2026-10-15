@@ -27,6 +27,7 @@ internal/
   capsule/              캡슐 이퀄라이저 마크 그리기 (표시창 프레임, 트레이 아이콘, ICO 인코딩)
   overlay/              녹음 중 화면 하단 표시창. per-pixel alpha layered window(UpdateLayeredWindow)에 capsule 프레임을 33ms마다 렌더
 cmd/genicons/           트레이 아이콘 재생성: go run ./cmd/genicons (-preview로 확대 미리보기 PNG)
+cmd/sttprobe/           WAV를 실시간 속도로 STT에 흘려 이벤트·지연을 출력 (-pipeline이면 dictation이 무엇을 입력할지도 출력)
 ```
 
 ## 패키지 의존 방향
